@@ -1,0 +1,27 @@
+{
+	"luci-app-m28c-dashboard": {
+		"description": "Grant read access to M28C dashboard (RM500Q modem, system, network, fan)",
+		"read": {
+			"ubus": {
+				"qmodem": [ "*" ],
+				"system": [ "info" ],
+				"network.interface": [ "dump" ],
+				"network.device": [ "status" ],
+				"luci-rpc": [ "getNetworkDevices", "getWirelessDevices" ],
+				"luci": [ "getCPUUsage", "getRealtimeStats" ]
+			},
+			"cgi-io": [ "exec" ],
+			"file": {
+				"/usr/bin/m28c-fanctl": [ "exec" ]
+			},
+			"uci": [ "qmodem", "m28c-fan", "luci", "network", "wireless" ]
+		},
+		"write": {
+			"cgi-io": [ "exec" ],
+			"file": {
+				"/usr/bin/m28c-fanctl": [ "exec" ]
+			},
+			"uci": [ "m28c-fan" ]
+		}
+	}
+}

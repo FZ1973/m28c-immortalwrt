@@ -1,0 +1,565 @@
+'use strict';
+'require rpc';
+'require fs';
+'require uci';
+'require poll';
+'require ui';
+
+/* M28C + RM500Q-GL unified dashboard.
+   All data comes from ubus (qmodem / system / network) and m28c-fanctl. */
+
+const callCell   = rpc.declare({ object: 'qmodem', method: 'cell_info', params: ['config_section'] });
+const callBase   = rpc.declare({ object: 'qmodem', method: 'base_info', params: ['config_section'] });
+const callSim    = rpc.declare({ object: 'qmodem', method: 'sim_info', params: ['config_section'] });
+const callSys    = rpc.declare({ object: 'system', method: 'info', params: [] });
+const callIfDump = rpc.declare({ object: 'network.interface', method: 'dump', params: [] });
+const callDevs   = rpc.declare({ object: 'network.device', method: 'status', params: [] });
+const callNetDev = rpc.declare({ object: 'luci-rpc', method: 'getNetworkDevices', params: [] });
+
+const CSS = `
+:root[data-m28cd-theme="dark"] .m28cd{--d-card:#151d2b;--d-soft:#1b2536;--d-line:#263147;--d-text:#e8eef8;--d-muted:#8b9ab3}
+:root[data-m28cd-theme="light"] .m28cd{--d-card:#ffffff;--d-soft:#f7f9fd;--d-line:#e3e9f2;--d-text:#182236;--d-muted:#68758c}
+.m28cd{--d-accent:#2563eb;--d-good:#10b981;--d-warn:#f59e0b;--d-hero:linear-gradient(125deg,#1d4ed8 0%,#2563eb 45%,#0ea5e9 100%);
+  --d-card:var(--cbi-box-background,#fff);--d-soft:var(--cbi-section-background,#f6f8fb);--d-line:var(--cbi-border,#e3e9f2);
+  --d-text:var(--body-color,#182236);--d-muted:var(--body-color-muted,#68758c);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--d-text);
+  max-width:1280px;margin:0 auto;padding:4px 0 24px}
+.m28cd *, .m28cd *::before, .m28cd *::after{box-sizing:border-box}
+.m28cd .hd{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.m28cd .hd h2{font-size:20px;font-weight:700;margin:0;letter-spacing:-.3px}
+.m28cd .hd .sub{font-size:12px;color:var(--d-muted);margin-top:2px}
+.m28cd .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--d-line);padding-bottom:10px}
+.m28cd .tab{border:1px solid var(--d-line);background:var(--d-soft);color:var(--d-muted);border-radius:9px;padding:7px 14px;font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit}
+.m28cd .tab.on{background:var(--d-accent);border-color:var(--d-accent);color:#fff}
+.m28cd .pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:11.5px;font-weight:600;background:rgba(16,185,129,.13);color:var(--d-good)}
+.m28cd .pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.m28cd .seg{display:inline-flex;border:1px solid var(--d-line);border-radius:8px;padding:3px;gap:2px;background:var(--d-card)}
+.m28cd .seg button{border:0;background:transparent;color:var(--d-muted);font-size:11px;padding:4px 8px;border-radius:5px;cursor:pointer;font-weight:600;font-family:inherit}
+.m28cd .seg button.on{background:var(--d-accent);color:#fff}
+.m28cd .grid{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
+.m28cd .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.m28cd .bottom{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:16px}
+.m28cd .stack{display:flex;flex-direction:column;gap:16px}
+.m28cd .card{background:var(--d-card);border:1px solid var(--d-line);border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(20,35,70,.04)}
+.m28cd .ch{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:8px}
+.m28cd .ch h3{font-size:14px;font-weight:700;margin:0}
+.m28cd .tag{font-size:10.5px;color:var(--d-muted);background:var(--d-soft);border:1px solid var(--d-line);padding:3px 8px;border-radius:999px;font-weight:600}
+.m28cd .hero{background:var(--d-hero);color:#fff;border:0;position:relative;overflow:hidden}
+.m28cd .hero::after{content:"";position:absolute;right:-60px;top:-80px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.09)}
+.m28cd .hero .kicker{font-size:10.5px;opacity:.82;text-transform:uppercase;letter-spacing:1.2px;font-weight:700}
+.m28cd .hero .big{font-size:30px;font-weight:800;letter-spacing:-.8px;margin-top:3px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;position:relative;z-index:1}
+.m28cd .hero .big span{font-size:12px;font-weight:700;background:rgba(255,255,255,.2);padding:4px 9px;border-radius:7px;letter-spacing:0}
+.m28cd .bars{display:flex;align-items:flex-end;gap:3px;height:24px;position:relative;z-index:1}
+.m28cd .bars i{width:5px;border-radius:2px;background:rgba(255,255,255,.32);display:block}
+.m28cd .bars i:nth-child(1){height:7px}.m28cd .bars i:nth-child(2){height:11px}.m28cd .bars i:nth-child(3){height:15px}.m28cd .bars i:nth-child(4){height:19px}.m28cd .bars i:nth-child(5){height:24px;background:#fff}
+.m28cd .bars i.off{background:rgba(255,255,255,.18)}
+.m28cd .meta{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:11.5px;opacity:.9;position:relative;z-index:1}
+.m28cd .meta div b{display:block;font-size:14px;font-weight:700;opacity:1}
+.m28cd .sigs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px;position:relative;z-index:1}
+.m28cd .sig{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:10px 12px}
+.m28cd .sig .lab{font-size:10.5px;opacity:.82}
+.m28cd .sig .val{font-size:19px;font-weight:800;margin:2px 0 7px;letter-spacing:-.4px}
+.m28cd .sig .val small{font-size:10.5px;font-weight:600;opacity:.8;margin-left:3px}
+.m28cd .track{height:5px;border-radius:99px;background:rgba(255,255,255,.22);overflow:hidden}
+.m28cd .track i{display:block;height:100%;border-radius:99px;background:#fff}
+.m28cd .kv{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px dashed var(--d-line);font-size:12px;gap:10px}
+.m28cd .kv:last-child{border-bottom:0;padding-bottom:0}
+.m28cd .kv span{color:var(--d-muted)}
+.m28cd .kv b{font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
+.m28cd .badge{font-size:10px;padding:2px 7px;border-radius:999px;background:rgba(16,185,129,.13);color:var(--d-good);font-weight:700;white-space:nowrap}
+.m28cd .badge.blue{background:rgba(37,99,235,.12);color:var(--d-accent)}
+.m28cd .ring-row{display:flex;gap:13px;align-items:center;margin-bottom:10px}
+.m28cd .ring{position:relative;width:70px;height:70px;flex:none}
+.m28cd .ring svg{transform:rotate(-90deg)}
+.m28cd .ring .pct{position:absolute;inset:0;display:grid;place-items:center;font-size:14px;font-weight:800}
+.m28cd .ring-txt b{font-size:15px;display:block}
+.m28cd .ring-txt small{font-size:11px;color:var(--d-muted)}
+.m28cd .fan-val{font-size:26px;font-weight:800;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
+.m28cd .fan-val small{font-size:12px;color:var(--d-muted);font-weight:600}
+.m28cd input[type=range]{width:100%;accent-color:var(--d-accent);height:6px;cursor:pointer}
+.m28cd .presets{display:flex;gap:7px;margin:10px 0 12px}
+.m28cd .presets button{flex:1;border:1px solid var(--d-line);background:var(--d-soft);color:var(--d-text);border-radius:8px;padding:6px 0;font-size:11.5px;font-weight:600;cursor:pointer;font-family:inherit}
+.m28cd .presets button.on{background:var(--d-accent);border-color:var(--d-accent);color:#fff}
+.m28cd .actions{display:flex;gap:8px}
+.m28cd .actions button{flex:1;border:1px solid var(--d-line);background:var(--d-soft);color:var(--d-muted);border-radius:8px;padding:8px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+.m28cd .actions button.on{background:rgba(37,99,235,.12);border-color:var(--d-accent);color:var(--d-accent)}
+.m28cd .apply{width:100%;margin-top:10px;border:0;background:var(--d-accent);color:#fff;border-radius:8px;padding:9px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit}
+.m28cd .qbtn{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid var(--d-line);background:var(--d-soft);border-radius:9px;font-size:12.5px;font-weight:600;margin-bottom:8px;cursor:pointer;text-decoration:none;color:var(--d-text)}
+.m28cd .qbtn:last-child{margin-bottom:0}
+.m28cd .qbtn span{color:var(--d-muted);font-weight:400;font-size:11px}
+.m28cd .qbtn:hover{border-color:var(--d-accent);text-decoration:none}
+.m28cd table{width:100%;border-collapse:collapse;font-size:12px}
+.m28cd th,.m28cd td{padding:8px 9px;text-align:left;border-bottom:1px solid var(--d-line)}
+.m28cd th{color:var(--d-muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;background:var(--d-soft)}
+.m28cd tr:last-child td{border-bottom:0}
+.m28cd .note{font-size:11px;color:var(--d-muted);margin-top:9px}
+.m28cd .spark{width:100%;height:66px;margin-top:8px}
+.m28cd .view{display:none}.m28cd .view.on{display:block}
+@media(max-width:980px){.m28cd .grid,.m28cd .grid2,.m28cd .bottom{grid-template-columns:1fr}}
+`;
+
+function injectStyle() {
+	if (document.getElementById('m28cd-style'))
+		return;
+	const st = document.createElement('style');
+	st.id = 'm28cd-style';
+	st.textContent = CSS;
+	document.head.appendChild(st);
+}
+
+function esc(s) {
+	return String(s == null ? '--' : s).replace(/[&<>"']/g, function(c) {
+		return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+	});
+}
+
+function mapInfo(res) {
+	const out = {};
+	if (res && Array.isArray(res.modem_info)) {
+		res.modem_info.forEach(function(e) {
+			if (e && e.key)
+				out[String(e.key).trim().toLowerCase()] = String(e.value == null ? '' : e.value).trim();
+		});
+	}
+	return out;
+}
+
+function pick(obj, keys) {
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i].toLowerCase();
+		if (obj[k] !== undefined && obj[k] !== '' && obj[k] !== '-')
+			return obj[k];
+	}
+	return '--';
+}
+
+function pctBar(v, min, max) {
+	const a = parseFloat(v), lo = parseFloat(min), hi = parseFloat(max);
+	if (!isFinite(a) || !isFinite(lo) || !isFinite(hi) || hi === lo)
+		return 50;
+	return Math.max(5, Math.min(100, Math.round((a - lo) * 100 / (hi - lo))));
+}
+
+function fmtBytes(n) {
+	return (Number(n || 0) / 1048576).toFixed(1) + ' MB';
+}
+
+function fmtUptime(sec) {
+	sec = Number(sec || 0);
+	const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+	return (d ? d + '天 ' : '') + (h ? h + '小时 ' : '') + m + '分钟';
+}
+
+let pollRunning = false;
+let txHistory = [];
+
+return view.extend({
+	render: function() {
+		injectStyle();
+
+		const root = E('div', { class: 'm28cd' });
+		root.innerHTML =
+			'<div class="hd"><div><h2>M28C · RM500Q 控制台</h2>' +
+			'<div class="sub">Widora MangoPi M28C V1.61 · Quectel RM500Q-GL · 实时状态</div></div>' +
+			'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+			'<span class="pill" id="m28cd-link"><i></i><span>连接中</span></span>' +
+			'<div class="seg" id="m28cd-theme"><button data-t="auto" class="on">自动</button>' +
+			'<button data-t="light">浅色</button><button data-t="dark">深色</button></div></div></div>' +
+
+			'<div class="tabs" id="m28cd-tabs">' +
+			'<button class="tab on" data-v="overview">总览仪表盘</button>' +
+			'<button class="tab" data-v="signal">5G 与信号</button>' +
+			'<button class="tab" data-v="fan">风扇温控</button>' +
+			'<button class="tab" data-v="system">系统与流量</button>' +
+			'<a class="tab" style="text-decoration:none" href="' + L.url('admin/modem/qmodem/overview') + '">QModem 设置 ↗</a>' +
+			'<a class="tab" style="text-decoration:none" href="' + L.url('admin/modem/qmodem/sms') + '">短信 ↗</a>' +
+			'<a class="tab" style="text-decoration:none" href="' + L.url('admin/system/ttyd/ttyd') + '">网页终端 ↗</a>' +
+			'</div>' +
+
+			'<div class="view on" id="m28cd-v-overview">' +
+			'<div class="grid"><div id="m28cd-hero"></div><div class="stack">' +
+			'<section class="card"><div class="ch"><h3>主机状态</h3><span class="tag">M28C</span></div>' +
+			'<div class="ring-row"><div class="ring" id="m28cd-memring"></div>' +
+			'<div class="ring-txt"><b id="m28cd-memtxt">内存 --</b><small id="m28cd-memsub">读取中…</small></div></div>' +
+			'<div class="kv"><span>SoC 温度</span><b id="m28cd-soctemp">--</b></div>' +
+			'<div class="kv"><span>CPU 负载</span><b id="m28cd-load">--</b></div>' +
+			'<div class="kv"><span>运行时间</span><b id="m28cd-uptime">--</b></div>' +
+			'<div class="kv"><span>固件版本</span><b id="m28cd-ver">--</b></div></section>' +
+			'<section class="card" id="m28cd-fancard">' +
+			'<div class="ch"><h3>风扇控制</h3><span class="tag" id="m28cd-policy">--</span></div>' +
+			'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+			'<div class="fan-val" id="m28cd-fanval">--</div><span class="badge blue" id="m28cd-fanstate">--</span></div>' +
+			'<input type="range" id="m28cd-range" min="0" max="255" value="0">' +
+			'<div class="presets" id="m28cd-presets"><button data-v="0">停止</button><button data-v="64">静音</button>' +
+			'<button data-v="128">均衡</button><button data-v="255">全速</button></div>' +
+			'<div class="actions" id="m28cd-mode"><button data-m="auto" class="on">自动曲线</button>' +
+			'<button data-m="manual">手动覆盖</button></div>' +
+			'<button class="apply" id="m28cd-apply">应用风扇设置</button>' +
+			'<div class="note">手动值写入 /tmp/m28c-fan-manual，切回自动即恢复温控曲线。</div></section>' +
+			'</div></div>' +
+			'<div class="bottom">' +
+			'<section class="card"><div class="ch"><h3>SIM 与模组</h3><span class="badge" id="m28cd-simbadge">--</span></div>' +
+			'<div class="kv"><span>模组型号</span><b id="m28cd-modem">--</b></div>' +
+			'<div class="kv"><span>固件版本</span><b id="m28cd-rev">--</b></div>' +
+			'<div class="kv"><span>AT 端口</span><b id="m28cd-at">--</b></div>' +
+			'<div class="kv"><span>SIM 卡槽</span><b id="m28cd-simslot">--</b></div>' +
+			'<div class="kv"><span>模组温度 / 电压</span><b id="m28cd-modtemp">--</b></div>' +
+			'<div class="kv"><span>IMEI</span><b id="m28cd-imei">--</b></div></section>' +
+			'<section class="card"><div class="ch"><h3>网络与流量</h3><span class="tag" id="m28cd-ifname">--</span></div>' +
+			'<div class="kv"><span>蜂窝 IPv4</span><b id="m28cd-wwanip">--</b></div>' +
+			'<div class="kv"><span>局域网</span><b id="m28cd-lanip">--</b></div>' +
+			'<div class="kv"><span>当前下行 / 上行</span><b id="m28cd-rate">--</b></div>' +
+			'<svg class="spark" id="m28cd-spark" viewBox="0 0 400 66" preserveAspectRatio="none"></svg>' +
+			'<div class="note">每 5 秒采样接口计数，曲线为最近采样速率。</div></section>' +
+			'<section class="card"><div class="ch"><h3>快捷入口</h3><span class="tag">原 LuCI 保留</span></div>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/config_advanced') + '">QModem 高级设置 <span>频段 / 拨号 →</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/sms') + '">短信收发与转发 <span>QModem SMS →</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/network/network') + '">网络与 Wi-Fi 配置 <span>LuCI 网络 →</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/services/m28c-fan') + '">风扇曲线参数 <span>UCI →</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/system/flash') + '">系统升级与备份 <span>LuCI 系统 →</span></a></section>' +
+			'</div></div>' +
+
+			'<div class="view" id="m28cd-v-signal"><div id="m28cd-sig-hero" style="margin-bottom:16px"></div>' +
+			'<div class="grid2">' +
+			'<section class="card"><div class="ch"><h3>信号稳定性</h3><span class="tag">RSRP 趋势</span></div>' +
+			'<svg class="spark" id="m28cd-sigspark" viewBox="0 0 400 120" preserveAspectRatio="none" style="height:120px"></svg>' +
+			'<div class="note">每次轮询记录 RSRP，保留最近 40 个采样点。</div></section>' +
+			'<section class="card"><div class="ch"><h3>小区与网络参数</h3><span class="tag">cell_info</span></div>' +
+			'<div class="kv"><span>网络模式</span><b id="m28cd-netmode">--</b></div>' +
+			'<div class="kv"><span>双工模式</span><b id="m28cd-duplex">--</b></div>' +
+			'<div class="kv"><span>MCC / MNC</span><b id="m28cd-plmn">--</b></div>' +
+			'<div class="kv"><span>频段</span><b id="m28cd-band">--</b></div>' +
+			'<div class="kv"><span>物理小区 ID</span><b id="m28cd-pci">--</b></div>' +
+			'<div class="kv"><span>ARFCN / SCS</span><b id="m28cd-arfcn">--</b></div>' +
+			'<div class="kv"><span>TAC</span><b id="m28cd-tac">--</b></div></section></div>' +
+			'<div class="grid2" style="margin-top:16px">' +
+			'<section class="card"><div class="ch"><h3>SIM 与模组详情</h3><span class="badge" id="m28cd-simbadge2">--</span></div>' +
+			'<div class="kv"><span>模组 / 版本</span><b id="m28cd-modem2">--</b></div>' +
+			'<div class="kv"><span>SIM 状态 / 卡槽</span><b id="m28cd-simslot2">--</b></div>' +
+			'<div class="kv"><span>ISP / PLMN</span><b id="m28cd-isp">--</b></div>' +
+			'<div class="kv"><span>模组温度 / 电压</span><b id="m28cd-modtemp2">--</b></div>' +
+			'<div class="kv"><span>IMEI</span><b id="m28cd-imei2">--</b></div>' +
+			'<div class="kv"><span>IMSI</span><b id="m28cd-imsi">--</b></div>' +
+			'<div class="kv"><span>ICCID</span><b id="m28cd-iccid">--</b></div></section>' +
+			'<section class="card"><div class="ch"><h3>快捷操作</h3><span class="tag">跳转原页面</span></div>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/overview') + '">QModem 概览与诊断 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/debug') + '">AT 调试与邻区 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/settings') + '">模组设置 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/modem/qmodem/sim_switch') + '">SIM 卡切换 <span>→</span></a></section>' +
+			'</div></div>' +
+
+			'<div class="view" id="m28cd-v-fan"><div class="grid2">' +
+			'<section class="card"><div class="ch"><h3>温控曲线</h3><span class="tag" id="m28cd-fanparam">加载中</span></div>' +
+			'<svg id="m28cd-curve" viewBox="0 0 500 180" preserveAspectRatio="none" style="width:100%;height:180px"></svg>' +
+			'<div class="note" id="m28cd-curvenote">读取 UCI 温控参数中…</div></section>' +
+			'<section class="card"><div class="ch"><h3>手动 / 自动调速</h3><span class="badge blue" id="m28cd-policy2">--</span></div>' +
+			'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+			'<div class="fan-val" id="m28cd-fanval2">--</div><span class="badge blue" id="m28cd-fanstate2">--</span></div>' +
+			'<input type="range" id="m28cd-range2" min="0" max="255" value="0">' +
+			'<div class="presets" id="m28cd-presets2"><button data-v="0">停止</button><button data-v="64">静音</button>' +
+			'<button data-v="128">均衡</button><button data-v="255">全速</button></div>' +
+			'<div class="actions" id="m28cd-mode2"><button data-m="auto" class="on">自动曲线</button>' +
+			'<button data-m="manual">手动覆盖</button></div>' +
+			'<button class="apply" id="m28cd-apply2">应用风扇设置</button></section></div>' +
+			'<section class="card" style="margin-top:16px"><div class="ch"><h3>运行参数</h3><span class="tag">m28c-fanctl status</span></div>' +
+			'<table><thead><tr><th>项</th><th>当前值</th><th>说明</th></tr></thead><tbody id="m28cd-fantable"></tbody></table></section></div>' +
+
+			'<div class="view" id="m28cd-v-system"><div class="bottom" style="margin-top:0">' +
+			'<section class="card"><div class="ch"><h3>系统</h3><span class="tag">RK3528</span></div>' +
+			'<div class="kv"><span>固件</span><b id="m28cd-sysver">--</b></div>' +
+			'<div class="kv"><span>运行时间</span><b id="m28cd-sysup">--</b></div>' +
+			'<div class="kv"><span>CPU 负载</span><b id="m28cd-sysload">--</b></div>' +
+			'<div class="kv"><span>内存</span><b id="m28cd-sysmem">--</b></div>' +
+			'<div class="kv"><span>SoC 温度</span><b id="m28cd-systemp">--</b></div>' +
+			'<div class="kv"><span>主机名</span><b id="m28cd-host">--</b></div></section>' +
+			'<section class="card"><div class="ch"><h3>网络接口</h3><span class="tag">IPv4</span></div>' +
+			'<table><thead><tr><th>接口</th><th>地址</th><th>状态</th></tr></thead><tbody id="m28cd-iftable"></tbody></table></section>' +
+			'<section class="card"><div class="ch"><h3>系统操作</h3><span class="tag">原 LuCI</span></div>' +
+			'<a class="qbtn" href="' + L.url('admin/network/network') + '">网络与 Wi-Fi 配置 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/system/packages') + '">软件包与主题 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/system/flash') + '">固件在线升级 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/system/ttyd/ttyd') + '">网页终端 ttyd <span>→</span></a></section></div>' +
+			'<section class="card" style="margin-top:16px"><div class="ch"><h3>流量趋势</h3><span class="tag">最近采样</span></div>' +
+			'<svg class="spark" id="m28cd-ratespark" viewBox="0 0 900 130" preserveAspectRatio="none" style="height:130px"></svg></section></div>';
+
+		// tab switching
+		root.querySelectorAll('.tab[data-v]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				const v = btn.dataset.v;
+				root.querySelectorAll('.tab[data-v]').forEach(function(x) { x.classList.toggle('on', x === btn); });
+				root.querySelectorAll('.view').forEach(function(x) { x.classList.toggle('on', x.id === 'm28cd-v-' + v); });
+			});
+		});
+
+		// theme toggle
+		const themeSeg = root.querySelector('#m28cd-theme');
+		const savedTheme = localStorage.getItem('m28cd-theme') || 'auto';
+		function applyTheme(t) {
+			document.documentElement.setAttribute('data-m28cd-theme', t);
+			themeSeg.querySelectorAll('button').forEach(function(b) { b.classList.toggle('on', b.dataset.t === t); });
+			localStorage.setItem('m28cd-theme', t);
+		}
+		themeSeg.querySelectorAll('button').forEach(function(b) {
+			b.addEventListener('click', function() { applyTheme(b.dataset.t); });
+		});
+		applyTheme(savedTheme);
+
+		// fan controls (two mirrored cards)
+		let fanManual = false;
+		let fanValue = 0;
+		function setFanUI(v, manual) {
+			fanValue = Number(v) || 0;
+			fanManual = !!manual;
+			const pctv = Math.round(fanValue * 100 / 255);
+			[ 'm28cd-fanval', 'm28cd-fanval2' ].forEach(function(id) {
+				const el = document.getElementById(id);
+				if (el) el.innerHTML = pctv + '<small> % · ' + (fanManual ? '手动' : '自动') + '</small>';
+			});
+			[ 'm28cd-fanstate', 'm28cd-fanstate2' ].forEach(function(id) {
+				const el = document.getElementById(id);
+				if (el) el.textContent = fanManual ? '手动覆盖' : '自动温控';
+			});
+			[ 'm28cd-range', 'm28cd-range2' ].forEach(function(id) {
+				const el = document.getElementById(id); if (el) el.value = fanValue;
+			});
+			[ 'm28cd-presets', 'm28cd-presets2' ].forEach(function(id) {
+				const el = document.getElementById(id);
+				if (el) el.querySelectorAll('button').forEach(function(b) { b.classList.toggle('on', Number(b.dataset.v) === fanValue); });
+			});
+			[ 'm28cd-mode', 'm28cd-mode2' ].forEach(function(id) {
+				const el = document.getElementById(id);
+				if (el) el.querySelectorAll('button').forEach(function(b) { b.classList.toggle('on', (b.dataset.m === 'manual') === fanManual); });
+			});
+		}
+		[ 'm28cd-range', 'm28cd-range2' ].forEach(function(id) {
+			const el = document.getElementById(id);
+			el.addEventListener('input', function() { setFanUI(el.value, true); });
+		});
+		[ 'm28cd-presets', 'm28cd-presets2' ].forEach(function(id) {
+			document.getElementById(id).querySelectorAll('button').forEach(function(b) {
+				b.addEventListener('click', function() { setFanUI(b.dataset.v, true); });
+			});
+		});
+		[ 'm28cd-mode', 'm28cd-mode2' ].forEach(function(id) {
+			document.getElementById(id).querySelectorAll('button').forEach(function(b) {
+				b.addEventListener('click', function() { setFanUI(fanValue, b.dataset.m === 'manual'); });
+			});
+		});
+		function applyFan() {
+			const args = fanManual ? [ 'set_manual', String(fanValue) ] : [ 'set_auto' ];
+			fs.exec_direct('/usr/bin/m28c-fanctl', args, 'json').then(function(res) {
+				if (res && res.ok === false) {
+					ui.addNotification(null, E('p', _('Fan apply failed: ') + (res.error || 'unknown')), 'error');
+				} else {
+					ui.addNotification(null, E('p', _('Fan control updated')), 'info');
+				}
+				refresh();
+			}).catch(function(e) {
+				ui.addNotification(null, E('p', _('Fan apply failed: ') + String(e)), 'error');
+			});
+		}
+		document.getElementById('m28cd-apply').addEventListener('click', applyFan);
+		document.getElementById('m28cd-apply2').addEventListener('click', applyFan);
+
+		function txt(id, v) { const el = document.getElementById(id); if (el) el.textContent = v; }
+		function html(id, v) { const el = document.getElementById(id); if (el) el.innerHTML = v; }
+
+		function sparkPath(vals, w, h, min, max) {
+			if (!vals.length) return '';
+			const pts = vals.map(function(v, i) {
+				const x = vals.length === 1 ? w : i * w / (vals.length - 1);
+				const r = (v - min) / (max - min || 1);
+				return x.toFixed(1) + ' ' + (h - 8 - Math.max(0, Math.min(1, r)) * (h - 16)).toFixed(1);
+			});
+			return 'M' + pts.join(' L');
+		}
+
+		let lastRx = null, lastTx = null, lastTs = 0;
+		let rsrpHistory = [];
+
+		function refresh() {
+			return Promise.all([
+				uci.load('qmodem').then(function() { return uci.sections('qmodem', 'modem-device')[0] || '2_1_2'; }).catch(function() { return '2_1_2'; })
+			]).then(function(secs) {
+				const section = secs[0];
+				return Promise.all([
+					callCell(section).then(mapInfo).catch(function() { return {}; }),
+					callBase(section).then(mapInfo).catch(function() { return {}; }),
+					callSim(section).then(mapInfo).catch(function() { return {}; }),
+					callSys().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
+					callIfDump().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
+					callDevs().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
+					callNetDev().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
+					fs.exec_direct('/usr/bin/m28c-fanctl', [ 'status' ], 'json').catch(function() { return null; })
+				]);
+			}).then(function(d) {
+				const cell = d[0], base = d[1], sim = d[2], sys = d[3], ifs = d[4], devs = d[5], netdevs = d[6], fan = d[7];
+
+				const netmode = pick(cell, ['network_mode']);
+				const band = pick(cell, ['band']);
+				const rsrp = pick(cell, ['rsrp']), rsrq = pick(cell, ['rsrq']), sinr = pick(cell, ['sinr']);
+				const modeShort = netmode.indexOf('SA') >= 0 ? '5G SA' : (netmode.indexOf('NR') >= 0 ? '5G' : (netmode.indexOf('LTE') >= 0 ? '4G LTE' : netmode));
+				const bandShort = band !== '--' ? 'NR Band ' + band : '--';
+				const plmn = (pick(cell, ['mcc']) + '/' + pick(cell, ['mnc'])).replace(/\s+/g, '');
+				const psim = pick(sim, ['sim status', 'sim_status']);
+				const link = root.querySelector('#m28cd-link');
+				if (link) {
+					link.querySelector('span').textContent = base['connect_status'] === 'Yes' ? (modeShort + ' 已连接') : '调制解调器未连接';
+					link.style.color = base['connect_status'] === 'Yes' ? 'var(--d-good)' : 'var(--d-warn)';
+				}
+
+				const bars = Math.max(1, Math.min(5, Math.round((parseFloat(rsrp) + 140) / 96 * 5) || 3));
+				let barHtml = '';
+				for (let i = 1; i <= 5; i++) barHtml += '<i class="' + (i > bars ? 'off' : '') + '"></i>';
+				const heroHtml =
+					'<section class="card hero"><div style="display:flex;justify-content:space-between;align-items:flex-start;position:relative;z-index:1">' +
+					'<div><div class="kicker">蜂窝网络 · ' + esc(pick(base, ['name'])) + '</div>' +
+					'<div class="big">' + esc(modeShort) + ' <span>' + esc(bandShort) + ' · ' + esc(pick(cell, ['duplex mode'])) + '</span></div></div>' +
+					'<div class="bars">' + barHtml + '</div></div>' +
+					'<div class="meta"><div>运营商 / PLMN<b>' + esc(plmn) + '</b></div>' +
+					'<div>小区 PCI<b>' + esc(pick(cell, ['physical cell id'])) + '</b></div>' +
+					'<div>ARFCN<b>' + esc(pick(cell, ['arfcn'])) + '</b></div>' +
+					'<div>TAC<b>' + esc(pick(cell, ['tac'])) + '</b></div>' +
+					'<div>SCS<b>' + esc(pick(cell, ['scs'])) + ' kHz</b></div></div>' +
+					'<div class="sigs">' +
+					'<div class="sig"><div class="lab">RSRP 参考信号功率</div><div class="val">' + esc(rsrp) + '<small>dBm</small></div><div class="track"><i style="width:' + pctBar(rsrp, -140, -44) + '%"></i></div></div>' +
+					'<div class="sig"><div class="lab">RSRQ 参考信号质量</div><div class="val">' + esc(rsrq) + '<small>dB</small></div><div class="track"><i style="width:' + pctBar(rsrq, -19.5, -3) + '%"></i></div></div>' +
+					'<div class="sig"><div class="lab">SINR 信噪比</div><div class="val">' + esc(sinr) + '<small>dB</small></div><div class="track"><i style="width:' + pctBar(sinr, 0, 30) + '%"></i></div></div>' +
+					'</div></section>';
+				html('m28cd-hero', heroHtml);
+				html('m28cd-sig-hero', heroHtml);
+
+				// system
+				const mem = sys.memory || {};
+				const memPct = mem.total ? Math.round((mem.total - mem.available) * 100 / mem.total) : 0;
+				const load = sys.load || [];
+				const loadStr = load.length ? [ load[0], load[1], load[2] ].map(function(x) { return (x / 65536).toFixed(2); }).join(' / ') : '--';
+				html('m28cd-memring', '<svg width="70" height="70"><circle cx="35" cy="35" r="29" fill="none" stroke="rgba(128,140,160,.25)" stroke-width="6"/>' +
+					'<circle cx="35" cy="35" r="29" fill="none" stroke="var(--d-accent)" stroke-width="6" stroke-linecap="round" stroke-dasharray="182" stroke-dashoffset="' + (182 - 182 * memPct / 100).toFixed(1) + '"/></svg><div class="pct">' + memPct + '%</div>');
+				txt('m28cd-memtxt', '内存 ' + fmtBytes(mem.total - mem.available) + ' / ' + fmtBytes(mem.total));
+				txt('m28cd-memsub', '可用 ' + fmtBytes(mem.available));
+				txt('m28cd-soctemp', fan && fan.temp != null ? fan.temp + ' °C' : '--');
+				txt('m28cd-systemp', fan && fan.temp != null ? fan.temp + ' °C' : '--');
+				txt('m28cd-load', loadStr);
+				txt('m28cd-sysload', loadStr);
+				txt('m28cd-uptime', fmtUptime(sys.uptime));
+				txt('m28cd-sysup', fmtUptime(sys.uptime));
+				txt('m28cd-ver', sys.version || '--');
+				txt('m28cd-sysver', sys.version || '--');
+				txt('m28cd-host', sys.hostname || '--');
+				const memStr = fmtBytes(mem.total - mem.available) + ' / ' + fmtBytes(mem.total) + '（' + memPct + '%）';
+				txt('m28cd-sysmem', memStr);
+
+				// modem / sim
+				txt('m28cd-modem', pick(base, ['name']));
+				txt('m28cd-modem2', pick(base, ['name']) + ' · ' + pick(base, ['revision']));
+				txt('m28cd-rev', pick(base, ['revision']));
+				txt('m28cd-at', pick(base, ['at_port']));
+				const modTv = pick(base, ['temperature']) + ' · ' + pick(base, ['voltage']);
+				txt('m28cd-modtemp', modTv);
+				txt('m28cd-modtemp2', modTv);
+				txt('m28cd-simbadge', psim === 'ready' ? 'SIM ready' : psim);
+				txt('m28cd-simbadge2', psim === 'ready' ? 'SIM ready' : psim);
+				txt('m28cd-simslot', 'Slot ' + pick(sim, ['sim slot']) + ' · ' + psim);
+				txt('m28cd-simslot2', 'Slot ' + pick(sim, ['sim slot']) + ' · ' + psim);
+				txt('m28cd-isp', pick(sim, ['isp']));
+				txt('m28cd-imei', pick(sim, ['imei']));
+				txt('m28cd-imei2', pick(sim, ['imei']));
+				txt('m28cd-imsi', pick(sim, ['imsi']));
+				txt('m28cd-iccid', pick(sim, ['iccid']));
+				txt('m28cd-netmode', netmode);
+				txt('m28cd-duplex', pick(cell, ['duplex mode']));
+				txt('m28cd-plmn', plmn);
+				txt('m28cd-band', bandShort);
+				txt('m28cd-pci', pick(cell, ['physical cell id']));
+				txt('m28cd-arfcn', pick(cell, ['arfcn']) + ' / ' + pick(cell, ['scs']) + ' kHz');
+				txt('m28cd-tac', pick(cell, ['tac']));
+
+				// rsrp history
+				const rv = parseFloat(rsrp);
+				if (isFinite(rv)) {
+					rsrpHistory.push(rv);
+					if (rsrpHistory.length > 40) rsrpHistory.shift();
+				}
+				html('m28cd-sigspark', '<path d="' + sparkPath(rsrpHistory, 400, 120, -120, -60) + '" fill="none" stroke="var(--d-accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>');
+
+				// network interfaces
+				const ifaceList = (ifs.interface || []);
+				const devStats = devs || {};
+				let wwanIp = '--', wwanName = '--', wwanDev = null, lanIp = '--';
+				let ifRows = '';
+				ifaceList.forEach(function(it) {
+					const addr = (it['ipv4-address'] && it['ipv4-address'][0]) ? it['ipv4-address'][0].address : '--';
+					const dev = it.l3_device || it.ifname || '--';
+					const isWwan = it.proto === 'dhcp' && dev.indexOf('wwan') === 0;
+					if (isWwan) { wwanIp = addr + '/30'; wwanName = dev; wwanDev = dev; }
+					if (it.interface === 'lan') lanIp = addr;
+					ifRows += '<tr><td><b>' + esc(it.interface) + '</b></td><td>' + esc(addr) + '</td><td><span class="badge">' + (it.up ? 'UP' : 'DOWN') + '</span></td></tr>';
+				});
+				Object.keys(netdevs || {}).forEach(function(n) {
+					const d = netdevs[n];
+					if (d.ipaddrs && d.ipaddrs.length && n.indexOf('wwan') === 0 && wwanIp === '--')
+						wwanIp = d.ipaddrs[0].address;
+				});
+				txt('m28cd-wwanip', wwanIp);
+				txt('m28cd-ifname', wwanName);
+				txt('m28cd-lanip', lanIp + '/24');
+				html('m28cd-iftable', ifRows || '<tr><td colspan="3">--</td></tr>');
+
+				// traffic delta
+				const now = Date.now();
+				let rxRate = 0, txRate = 0;
+				if (wwanDev && devStats[wwanDev] && devStats[wwanDev].statistics) {
+					const st = devStats[wwanDev].statistics;
+					if (lastRx !== null && lastTs > 0) {
+						const dt = Math.max(0.5, (now - lastTs) / 1000);
+						rxRate = Math.max(0, (st.rx_bytes - lastRx) * 8 / dt / 1e6);
+						txRate = Math.max(0, (st.tx_bytes - lastTx) * 8 / dt / 1e6);
+					}
+					lastRx = st.rx_bytes; lastTx = st.tx_bytes; lastTs = now;
+				}
+				txHistory.push(rxRate);
+				if (txHistory.length > 40) txHistory.shift();
+				txt('m28cd-rate', rxRate.toFixed(2) + ' Mbps / ' + txRate.toFixed(2) + ' Mbps');
+				const sparkPathStr = sparkPath(txHistory, 400, 66, 0, Math.max(2, Math.max.apply(null, txHistory.concat([2]))));
+				html('m28cd-spark', '<path d="' + sparkPathStr + '" fill="none" stroke="var(--d-accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>');
+				html('m28cd-ratespark', '<path d="' + sparkPath(txHistory, 900, 130, 0, Math.max(2, Math.max.apply(null, txHistory.concat([2])))) + '" fill="none" stroke="var(--d-accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>');
+
+				// fan
+				if (fan) {
+					const manual = (fan.manual !== null && fan.manual !== undefined);
+					setFanUI(manual ? fan.manual : fan.pwm, manual);
+					txt('m28cd-policy', fan.policy || '--');
+					txt('m28cd-policy2', fan.policy || '--');
+					html('m28cd-fantable',
+						'<tr><td>温控策略</td><td><b>' + esc(fan.policy) + '</b></td><td>内核 thermal_zone0</td></tr>' +
+						'<tr><td>PWM 节点</td><td><b>' + esc(fan.pwm_path) + '</b></td><td>pwm-fan</td></tr>' +
+						'<tr><td>当前温度 / 占空比</td><td><b>' + esc(fan.temp) + ' °C / ' + Math.round((fan.pwm || 0) * 100 / 255) + '%</b></td><td>' + esc(fan.pwm) + ' / 255</td></tr>' +
+						'<tr><td>手动覆盖</td><td><b>' + (manual ? fan.manual + ' / 255' : '无') + '</b></td><td>自动温控生效</td></tr>' +
+						'<tr><td>服务状态</td><td><b>' + (fan.running ? '运行中' : '已停止') + '</b></td><td>enabled=' + esc(fan.enabled) + '</td></tr>');
+				}
+				return uci.load('m28c-fan').then(function() {
+					const g = uci.get('m28c-fan', 'general') || {};
+					const st = Number(g.start_temp || 55), ft = Number(g.full_temp || 80), mp = Number(g.min_pwm || 80), xp = Number(g.max_pwm || 255);
+					txt('m28cd-fanparam', '起转 ' + st + '℃ · 全速 ' + ft + '℃');
+					txt('m28cd-curvenote', 'UCI 参数：stop_temp=' + (g.stop_temp || 45) + '℃，start_temp=' + st + '℃，full_temp=' + ft + '℃，min_pwm=' + mp + '，max_pwm=' + xp + '，interval=' + (g.interval || 10) + 's');
+					const x1 = 40 + (st - 30) * 10, x2 = 40 + (ft - 30) * 10;
+					html('m28cd-curve',
+						'<line x1="40" y1="150" x2="490" y2="150" stroke="var(--d-line)"/><line x1="40" y1="10" x2="40" y2="150" stroke="var(--d-line)"/>' +
+						'<path d="M40 150 L' + x1 + ' 150 L' + x2 + ' 30 L490 30" fill="none" stroke="var(--d-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+						'<circle cx="' + x1 + '" cy="150" r="5" fill="var(--d-accent)"/><circle cx="' + x2 + '" cy="30" r="5" fill="var(--d-accent)"/>' +
+						'<text x="' + (x1 - 14) + '" y="170" fill="var(--d-muted)" font-size="11">' + st + '℃</text>' +
+						'<text x="' + (x2 - 14) + '" y="170" fill="var(--d-muted)" font-size="11">' + ft + '℃</text>' +
+						'<text x="8" y="154" fill="var(--d-muted)" font-size="11">0%</text><text x="2" y="34" fill="var(--d-muted)" font-size="11">100%</text>');
+				}).catch(function() {});
+			});
+		}
+
+		refresh();
+		if (!pollRunning) {
+			poll.add(refresh, 5);
+			pollRunning = true;
+		}
+		return root;
+	}
+});

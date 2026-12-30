@@ -1,0 +1,1 @@
+{"admin/status/m28c-dashboard": {"title": "M28C 仪表盘", "order": 0, "action": {"type": "view", "path": "m28c-dashboard"}, "depends": {"acl": ["luci-app-m28c-dashboard"]}}}

@@ -4,21 +4,26 @@
 # to soc_thermal with active trips at 45/55/65/75C (cooling-levels 0/100/150/200/255).
 # Set enabled='0' to use the kernel's built-in fan curve as-is.
 # When enabled='1', this daemon switches soc_thermal's governor to user_space
-# and drives pwm1 with the finer thresholds below (CPU temperature only).
+# and drives pwm1 with the five-stage temperature curve below (CPU temperature only).
 #
-# Tune thresholds with: uci set m28c-fan.general.start_temp='50'; uci commit m28c-fan
+# curve format: "tempC:pwm tempC:pwm ..." - exactly 5 points, ascending temps
+# and non-decreasing PWM values (0-255). Speed interpolates linearly between
+# points; below the first point pwm = first pwm, above the last pwm = last pwm.
+# A 2C downward hysteresis prevents speed hunting.
+#
+# Tune with: uci set m28c-fan.general.curve='45:0 50:80 58:130 68:195 78:255'
+#            uci commit m28c-fan
 # Then restart: /etc/init.d/m28c-fancontrol restart
-# Temperature is in Celsius; pwm1 range is 0-255.
 
 config fan 'general'
 	option enabled '1'
 	option interval '10'
 	# Leave empty to auto-detect the Linux hwmon pwm-fan node.
 	option pwm_path ''
-	# Fan turns on at start_temp, reaches max_pwm at full_temp,
-	# and turns off once temperature drops to stop_temp.
-	option stop_temp '45'
-	option start_temp '55'
-	option full_temp '80'
-	option min_pwm '80'
-	option max_pwm '255'
+	# Five-stage curve (tempC:pwm):
+	#   stage 1  <45C    -> 0%      fan stopped
+	#   stage 2  45-50C  -> 0..35%
+	#   stage 3  50-58C  -> 35..55%
+	#   stage 4  58-68C  -> 55..78%
+	#   stage 5  >=68C   -> 78..100% (reaches 100% at 78C)
+	option curve '45:0 50:90 58:140 68:200 78:255'

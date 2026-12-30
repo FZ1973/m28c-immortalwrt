@@ -140,6 +140,23 @@ function pctBar(v, min, max) {
 	return Math.max(5, Math.min(100, Math.round((a - lo) * 100 / (hi - lo))));
 }
 
+function parseCurve(s) {
+	const pts = [];
+	String(s || '').trim().split(/\s+/).forEach(function(x) {
+		const a = x.split(':');
+		const t = Number(a[0]), p = Number(a[1]);
+		if (a.length === 2 && isFinite(t) && isFinite(p))
+			pts.push({ t: t, p: Math.max(0, Math.min(255, p)) });
+	});
+	return pts;
+}
+
+function fmtCurve(s) {
+	return parseCurve(s).map(function(o) {
+		return o.t + '℃→' + Math.round(o.p * 100 / 255) + '%';
+	}).join(' · ') || '--';
+}
+
 function fmtBytes(n) {
 	return (Number(n || 0) / 1048576).toFixed(1) + ' MB';
 }
@@ -276,7 +293,7 @@ return view.extend({
 			'<table><thead><tr><th>接口</th><th>地址</th><th>状态</th></tr></thead><tbody id="m28cd-iftable"></tbody></table></section>' +
 			'<section class="card"><div class="ch"><h3>系统操作</h3><span class="tag">原 LuCI</span></div>' +
 			'<a class="qbtn" href="' + L.url('admin/network/network') + '">网络与 Wi-Fi 配置 <span>→</span></a>' +
-			'<a class="qbtn" href="' + L.url('admin/system/packages') + '">软件包与主题 <span>→</span></a>' +
+			'<a class="qbtn" href="' + L.url('admin/system/package-manager') + '">软件包与主题 <span>→</span></a>' +
 			'<a class="qbtn" href="' + L.url('admin/system/flash') + '">固件在线升级 <span>→</span></a>' +
 			'<a class="qbtn" href="' + L.url('admin/system/ttyd/ttyd') + '">网页终端 ttyd <span>→</span></a></section></div>' +
 			'<section class="card" style="margin-top:16px"><div class="ch"><h3>流量趋势</h3><span class="tag">最近采样</span></div>' +
@@ -386,10 +403,10 @@ return view.extend({
 					callCell(section).then(mapInfo).catch(function() { return {}; }),
 					callBase(section).then(mapInfo).catch(function() { return {}; }),
 					callSim(section).then(mapInfo).catch(function() { return {}; }),
-					callSys().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
-					callIfDump().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
-					callDevs().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
-					callNetDev().then(function(r) { return (r && r[0] === 0) ? r[1] : {}; }).catch(function() { return {}; }),
+					callSys().then(function(r) { return (r && typeof r === 'object') ? r : {}; }).catch(function() { return {}; }),
+					callIfDump().then(function(r) { return (r && typeof r === 'object') ? r : {}; }).catch(function() { return {}; }),
+					callDevs().then(function(r) { return (r && typeof r === 'object') ? r : {}; }).catch(function() { return {}; }),
+					callNetDev().then(function(r) { return (r && typeof r === 'object') ? r : {}; }).catch(function() { return {}; }),
 					fs.exec_direct('/usr/bin/m28c-fanctl', [ 'status' ], 'json').catch(function() { return null; })
 				]);
 			}).then(function(d) {
@@ -535,22 +552,43 @@ return view.extend({
 						'<tr><td>温控策略</td><td><b>' + esc(fan.policy) + '</b></td><td>内核 thermal_zone0</td></tr>' +
 						'<tr><td>PWM 节点</td><td><b>' + esc(fan.pwm_path) + '</b></td><td>pwm-fan</td></tr>' +
 						'<tr><td>当前温度 / 占空比</td><td><b>' + esc(fan.temp) + ' °C / ' + Math.round((fan.pwm || 0) * 100 / 255) + '%</b></td><td>' + esc(fan.pwm) + ' / 255</td></tr>' +
+						'<tr><td>温控曲线（五段）</td><td><b>' + esc(fmtCurve(fan.curve)) + '</b></td><td>自动模式</td></tr>' +
+						'<tr><td>当前段位</td><td><b>' + esc(fan.stage ? fan.stage + ' / 5' : '--') + '</b></td><td>' + esc(fan.temp) + ' °C</td></tr>' +
 						'<tr><td>手动覆盖</td><td><b>' + (manual ? fan.manual + ' / 255' : '无') + '</b></td><td>自动温控生效</td></tr>' +
 						'<tr><td>服务状态</td><td><b>' + (fan.running ? '运行中' : '已停止') + '</b></td><td>enabled=' + esc(fan.enabled) + '</td></tr>');
 				}
 				return uci.load('m28c-fan').then(function() {
 					const g = uci.get('m28c-fan', 'general') || {};
-					const st = Number(g.start_temp || 55), ft = Number(g.full_temp || 80), mp = Number(g.min_pwm || 80), xp = Number(g.max_pwm || 255);
-					txt('m28cd-fanparam', '起转 ' + st + '℃ · 全速 ' + ft + '℃');
-					txt('m28cd-curvenote', 'UCI 参数：stop_temp=' + (g.stop_temp || 45) + '℃，start_temp=' + st + '℃，full_temp=' + ft + '℃，min_pwm=' + mp + '，max_pwm=' + xp + '，interval=' + (g.interval || 10) + 's');
-					const x1 = 40 + (st - 30) * 10, x2 = 40 + (ft - 30) * 10;
-					html('m28cd-curve',
-						'<line x1="40" y1="150" x2="490" y2="150" stroke="var(--d-line)"/><line x1="40" y1="10" x2="40" y2="150" stroke="var(--d-line)"/>' +
-						'<path d="M40 150 L' + x1 + ' 150 L' + x2 + ' 30 L490 30" fill="none" stroke="var(--d-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
-						'<circle cx="' + x1 + '" cy="150" r="5" fill="var(--d-accent)"/><circle cx="' + x2 + '" cy="30" r="5" fill="var(--d-accent)"/>' +
-						'<text x="' + (x1 - 14) + '" y="170" fill="var(--d-muted)" font-size="11">' + st + '℃</text>' +
-						'<text x="' + (x2 - 14) + '" y="170" fill="var(--d-muted)" font-size="11">' + ft + '℃</text>' +
-						'<text x="8" y="154" fill="var(--d-muted)" font-size="11">0%</text><text x="2" y="34" fill="var(--d-muted)" font-size="11">100%</text>');
+					const curve = (fan && fan.curve) || g.curve || '45:0 50:90 58:140 68:200 78:255';
+					const pts = parseCurve(curve);
+					txt('m28cd-fanparam', '五段曲线 · ' + pts.length + ' 点');
+					txt('m28cd-curvenote', '曲线参数：' + fmtCurve(curve) + '；温度下降 2℃ 回差防抖，采样间隔 ' + (g.interval || 10) + 's');
+					if (pts.length < 2) { html('m28cd-curve', ''); return; }
+					const xOf = function(t) { return 46 + (Math.max(30, Math.min(90, t)) - 30) * (438 / 60); };
+					const yOf = function(p) { return 150 - (Math.max(0, Math.min(255, p)) / 255) * 128; };
+					let d = 'M' + xOf(30).toFixed(1) + ' ' + yOf(pts[0].p).toFixed(1);
+					pts.forEach(function(o) { d += ' L' + xOf(o.t).toFixed(1) + ' ' + yOf(o.p).toFixed(1); });
+					d += ' L' + xOf(90).toFixed(1) + ' ' + yOf(pts[pts.length - 1].p).toFixed(1);
+					let svg = '<line x1="46" y1="150" x2="484" y2="150" stroke="var(--d-line)"/><line x1="46" y1="10" x2="46" y2="150" stroke="var(--d-line)"/>';
+					const bounds = [30].concat(pts.map(function(o) { return o.t; })).concat([90]);
+					for (let i = 0; i < 5; i++) {
+						if (bounds[i + 1] <= bounds[i]) continue;
+						svg += '<text x="' + ((xOf(bounds[i]) + xOf(bounds[i + 1])) / 2).toFixed(1) + '" y="12" text-anchor="middle" fill="var(--d-muted)" font-size="9">段' + (i + 1) + '</text>';
+					}
+					svg += '<path d="' + d + '" fill="none" stroke="var(--d-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>';
+					pts.forEach(function(o) {
+						const cx = xOf(o.t).toFixed(1), cy = yOf(o.p).toFixed(1);
+						svg += '<circle cx="' + cx + '" cy="' + cy + '" r="4" fill="var(--d-accent)"/>';
+						svg += '<text x="' + cx + '" y="170" text-anchor="middle" fill="var(--d-muted)" font-size="10">' + o.t + '℃</text>';
+					});
+					if (fan && fan.temp != null) {
+						const tx = xOf(Number(fan.temp)).toFixed(1), ty = yOf(Number(fan.pwm || 0)).toFixed(1);
+						svg += '<line x1="' + tx + '" y1="18" x2="' + tx + '" y2="150" stroke="var(--d-warn)" stroke-width="1.5" stroke-dasharray="4 3"/>';
+						svg += '<circle cx="' + tx + '" cy="' + ty + '" r="6" fill="var(--d-warn)" stroke="#fff" stroke-width="2"/>';
+						svg += '<text x="' + (Number(tx) + 8) + '" y="28" fill="var(--d-warn)" font-size="10">' + esc(fan.temp) + '℃ · 段' + esc(fan.stage || '-') + '</text>';
+					}
+					svg += '<text x="4" y="154" fill="var(--d-muted)" font-size="10">0%</text><text x="1" y="34" fill="var(--d-muted)" font-size="10">100%</text>';
+					html('m28cd-curve', svg);
 				}).catch(function() {});
 			});
 		}

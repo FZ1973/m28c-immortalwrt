@@ -7,7 +7,8 @@
 - **ImmortalWrt `openwrt-25.12`**（rockchip/armv8），集成 `FUjr/QModem` 与 QModem Next / SMSD 实现 5G 模块拨号与短信管理
 - **M28C 统一仪表盘**（`状态 → M28C 仪表盘`，访问 `/` 自动进入）：卡片式实时监控 RM500Q 5G 信号（制式/频段/PCI/ARFCN/RSRP/RSRQ/SINR）、SIM 与模组、主机温度/内存/负载、接口流量趋势，并支持风扇手动调速；支持浅色/深色自动跟随系统，保留全部原 LuCI 配置入口
 - **LuCI 主题**：Argon 3.1.4（`mode=normal`，自动跟随系统浅色/深色）
-- **LuCI 网页风扇控制**（`luci-app-m28c-fan`）：服务 → M28C Fan Control，支持实时温度与占空比显示、手动 PWM 设定、自动温控曲线
+- **LuCI 网页风扇控制**（`luci-app-m28c-fan`）：服务 → M28C Fan Control，支持实时温度、当前段位与占空比显示、手动 PWM 设定、五段温控曲线
+- **五段温控曲线**：`/etc/config/m28c-fan` 的 `option curve '45:0 50:90 58:140 68:200 78:255'`（温度℃:PWM，5 个点），温度升高线性提速、降温 2℃ 回差防抖；低于 45℃ 停转，78℃ 起全速
 - **温控守护进程**：`m28c-fancontrol` + `m28c-fanctl`，启用内核 `CONFIG_THERMAL_GOV_USER_SPACE` 接管 `pwm1`，带迟滞状态机与 `/tmp/m28c-fan-manual` 手动覆盖
 - **4 线 PWM 支持**：构建脚本自动将 M28C DTS 中 `pwm3` 周期由 `1000000 ns`（1 kHz）改为 `40000 ns`（25 kHz）
 - 其它预装组件：Tailscale、ttyd 网页终端、watchcat、collectd 统计与 LuCI 统计视图、IPv6 热插拔、USB 唤醒

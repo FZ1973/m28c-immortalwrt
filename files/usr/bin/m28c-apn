@@ -1,0 +1,44 @@
+#!/bin/sh
+# Switch APN for the single Nano-SIM slot on M28C when swapping between
+# China Broadnet (cbnet) and China Telecom (ctnet).
+#
+# Usage:
+#   m28c-apn            # show current APN settings in qmodem
+#   m28c-apn cbnet      # China Broadnet (广电)
+#   m28c-apn ctnet      # China Telecom (电信)
+#   m28c-apn auto       # clear APN for carrier auto-detection
+
+APN="$1"
+case "$APN" in
+	""|show)
+		uci show qmodem | grep -E '\.apn=|\.pdp_type=|\.auth=' || true
+		exit 0
+		;;
+	cbnet|ctnet|auto)
+		;;
+	*)
+		echo "Usage: $0 {cbnet|ctnet|auto|show}" >&2
+		exit 1
+		;;
+esac
+
+FOUND=0
+for SECTION in $(uci show qmodem | sed -n 's/^\(qmodem\.[^.]*\)\.apn=.*/\1/p'); do
+	if [ "$APN" = "auto" ]; then
+		uci -q delete "${SECTION}.apn"
+	else
+		uci -q set "${SECTION}.apn=${APN}"
+	fi
+	uci -q set "${SECTION}.pdp_type=IPv4/IPv6"
+	uci -q set "${SECTION}.auth=NONE"
+	FOUND=1
+done
+
+if [ "$FOUND" -eq 0 ]; then
+	echo "No qmodem APN section found; run once after QModem detects the modem." >&2
+	exit 1
+fi
+
+uci commit qmodem
+/etc/init.d/qmodem restart 2>/dev/null || true
+echo "APN set to: ${APN}"

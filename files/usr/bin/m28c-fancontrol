@@ -1,0 +1,226 @@
+#!/bin/sh
+# Lightweight PWM fan temperature controller for MangoPi M28C (ImmortalWrt 25.12).
+# Config: /etc/config/m28c-fan
+# Drives the Linux hwmon pwm1 node from the highest thermal zone temperature.
+# Safe no-op when no writable pwm-fan node exists on the board.
+#
+# Automatic mode follows a five-stage temperature curve configured as:
+#   option curve '45:0 50:90 58:140 68:200 78:255'   # temp(C):pwm(0-255)
+# Five points define five stages; speed interpolates linearly between points.
+# A 2C downward hysteresis avoids rapid speed hunting.
+
+PWM_PATH="$(uci -q get m28c-fan.general.pwm_path)"
+INTERVAL="$(uci -q get m28c-fan.general.interval)"
+CURVE="$(uci -q get m28c-fan.general.curve)"
+DEFAULT_CURVE="45:0 50:90 58:140 68:200 78:255"
+MANUAL_FILE="/tmp/m28c-fan-manual"
+HYST=2
+
+: "${INTERVAL:=10}"
+case "$INTERVAL" in ''|*[!0-9]*) INTERVAL=10 ;; esac
+[ "$INTERVAL" -ge 1 ] 2>/dev/null || INTERVAL=10
+
+# Parse "t1:p1 t2:p2 ... t5:p5" into T1..T5 / P1..P5.
+# Rejects malformed, non-ascending temperatures, or decreasing PWM values.
+parse_curve() {
+	local c="$1" pt i=0 t p
+	set -- $c
+	[ $# -eq 5 ] || return 1
+	for pt in "$@"; do
+		t="${pt%%:*}"
+		p="${pt#*:}"
+		[ "$t" != "$pt" ] || return 1
+		case "$t" in ''|*[!0-9]*) return 1 ;; esac
+		case "$p" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$p" -le 255 ] || return 1
+		i=$((i + 1))
+		eval "T$i=$t; P$i=$p"
+	done
+	[ "$T1" -lt "$T2" ] && [ "$T2" -lt "$T3" ] && [ "$T3" -lt "$T4" ] && [ "$T4" -lt "$T5" ] || return 1
+	[ "$P1" -le "$P2" ] && [ "$P2" -le "$P3" ] && [ "$P3" -le "$P4" ] && [ "$P4" -le "$P5" ] || return 1
+	return 0
+}
+
+if ! parse_curve "$CURVE"; then
+	[ -n "$CURVE" ] && logger -t m28c-fan "invalid curve '$CURVE', falling back to default"
+	CURVE="$DEFAULT_CURVE"
+	parse_curve "$CURVE" || exit 0
+fi
+
+find_pwm() {
+	local d name
+	for d in /sys/class/hwmon/hwmon*; do
+		[ -w "$d/pwm1" ] || continue
+		name="$(cat "$d/name" 2>/dev/null)"
+		case "$name" in
+			pwmfan|pwm_fan) echo "$d/pwm1"; return 0 ;;
+		esac
+	done
+	for d in /sys/class/hwmon/hwmon*; do
+		if [ -w "$d/pwm1" ]; then echo "$d/pwm1"; return 0; fi
+	done
+	return 1
+}
+
+read_temp() {
+	local z f t max=0
+	for z in /sys/class/thermal/thermal_zone*; do
+		t="$(cat "$z/temp" 2>/dev/null)" || continue
+		case "$t" in ''|*[!0-9-]*) continue ;; esac
+		t=$((t / 1000))
+		[ "$t" -gt "$max" ] && max=$t
+	done
+	[ "$max" -gt 0 ] && { echo "$max"; return 0; }
+	for d in /sys/class/hwmon/hwmon*; do
+		for f in "$d"/temp*_input; do
+			[ -r "$f" ] || continue
+			t="$(cat "$f" 2>/dev/null)" || continue
+			case "$t" in ''|*[!0-9-]*) continue ;; esac
+			t=$((t / 1000))
+			[ "$t" -gt "$max" ] && max=$t
+		done
+	done
+	[ "$max" -gt 0 ] && { echo "$max"; return 0; }
+	return 1
+}
+
+# Linear interpolation across the five curve points.
+calc_pwm() {
+	local t="$1" i=1 ta tb pa pb
+	if [ "$t" -le "$T1" ]; then echo "$P1"; return; fi
+	if [ "$t" -ge "$T5" ]; then echo "$P5"; return; fi
+	while [ "$i" -lt 5 ]; do
+		eval "ta=\$T$i; tb=\$T$((i + 1)); pa=\$P$i; pb=\$P$((i + 1))"
+		if [ "$t" -le "$tb" ]; then
+			echo $((pa + (t - ta) * (pb - pa) / (tb - ta)))
+			return
+		fi
+		i=$((i + 1))
+	done
+	echo "$P5"
+}
+
+# Stage index 1..5: 1 = below T1 (off), 2 = T1..T2, ..., 5 = above T4.
+calc_stage() {
+	local t="$1"
+	if [ "$t" -lt "$T1" ]; then echo 1
+	elif [ "$t" -lt "$T2" ]; then echo 2
+	elif [ "$t" -lt "$T3" ]; then echo 3
+	elif [ "$t" -lt "$T4" ]; then echo 4
+	else echo 5
+	fi
+}
+
+if [ -z "$PWM_PATH" ]; then
+	PWM_PATH="$(find_pwm)" || {
+		logger -t m28c-fan "no writable hwmon pwm1 node found; fan control inactive (kernel thermal policy still applies)"
+		exit 0
+	}
+fi
+[ -w "$PWM_PATH" ] || {
+	logger -t m28c-fan "pwm node $PWM_PATH not writable; exiting"
+	exit 0
+}
+
+# M28C's DTS already binds pwm-fan to soc_thermal (45/55/65/75C active trips)
+# with the step_wise governor, which writes pwm1 continuously. Switch that zone
+# to user_space while this daemon runs so the two controllers do not fight.
+TZ_POLICIES=""
+SAVED_POLICIES=""
+
+suspend_kernel_policy() {
+	local cdz cdz_real tz cdev p found=0
+	for cdz in /sys/class/thermal/cooling_device*; do
+		[ "$(cat "$cdz/type" 2>/dev/null)" = "pwm-fan" ] || continue
+		cdz_real="$(readlink -f "$cdz" 2>/dev/null)" || continue
+		for tz in /sys/class/thermal/thermal_zone*; do
+			[ -w "$tz/policy" ] || continue
+			for cdev in "$tz"/cdev*; do
+				[ -L "$cdev" ] || continue
+				[ "$(readlink -f "$cdev" 2>/dev/null)" = "$cdz_real" ] || continue
+				p="$(cat "$tz/policy" 2>/dev/null)" || continue
+				[ "$p" = "user_space" ] && { found=1; break; }
+				if echo user_space > "$tz/policy" 2>/dev/null; then
+					TZ_POLICIES="$TZ_POLICIES $tz/policy"
+					SAVED_POLICIES="$SAVED_POLICIES $p"
+					logger -t m28c-fan "kernel thermal policy on $tz: $p -> user_space"
+					found=1
+				fi
+				break
+			done
+		done
+	done
+	# Fallback: if sysfs cdev links do not match, try every writable zone.
+	if [ "$found" -eq 0 ]; then
+		for tz in /sys/class/thermal/thermal_zone*; do
+			[ -w "$tz/policy" ] || continue
+			p="$(cat "$tz/policy" 2>/dev/null)" || continue
+			[ "$p" = "user_space" ] && { found=1; continue; }
+			if echo user_space > "$tz/policy" 2>/dev/null; then
+				TZ_POLICIES="$TZ_POLICIES $tz/policy"
+				SAVED_POLICIES="$SAVED_POLICIES $p"
+				logger -t m28c-fan "fallback: kernel thermal policy on $tz: $p -> user_space"
+				found=1
+			fi
+		done
+	fi
+	[ "$found" -eq 1 ] || logger -t m28c-fan "error: kernel lacks user_space governor; step_wise will overwrite pwm1"
+}
+
+# Restore the kernel governor on exit so it immediately resumes fan control.
+cleanup() {
+	if [ -n "$TZ_POLICIES" ]; then
+		set -- $SAVED_POLICIES
+		for p in $TZ_POLICIES; do
+			[ -n "${1:-}" ] && echo "$1" > "$p" 2>/dev/null
+			shift
+		done
+		logger -t m28c-fan "restored kernel thermal policy"
+	fi
+	exit 0
+}
+trap cleanup TERM INT
+
+suspend_kernel_policy
+
+logger -t m28c-fan "started (pwm=$PWM_PATH, interval=${INTERVAL}s, curve='$CURVE')"
+
+state="auto"
+last_pwm=""
+last_temp=""
+stage=1
+
+while :; do
+	manual=""
+	[ -r "$MANUAL_FILE" ] && manual="$(cat "$MANUAL_FILE" 2>/dev/null)"
+	case "$manual" in ''|*[!0-9]*) manual="" ;; esac
+	[ -n "$manual" ] && [ "$manual" -le 255 ] || manual=""
+
+	temp=""
+	if [ -n "$manual" ]; then
+		target="$manual"
+		state="manual"
+	else
+		state="auto"
+		temp="$(read_temp)" || { sleep "$INTERVAL"; continue; }
+		target="$(calc_pwm "$temp")"
+		stage="$(calc_stage "$temp")"
+		# Downward hysteresis: only lower the duty after 2C of cooling
+		# since the last applied change, so the fan does not hunt.
+		if [ -n "$last_pwm" ] && [ -n "$last_temp" ] && [ "$target" -lt "$last_pwm" ] && [ "$temp" -gt $((last_temp - HYST)) ]; then
+			target="$last_pwm"
+		fi
+	fi
+
+	if [ "$target" != "$last_pwm" ]; then
+		echo "$target" > "$PWM_PATH" 2>/dev/null || {
+			logger -t m28c-fan "failed to write $target to $PWM_PATH"
+			sleep "$INTERVAL"
+			continue
+		}
+		logger -t m28c-fan "state=$state stage=$stage pwm=$target${temp:+ (temp=${temp}C)}"
+		last_pwm="$target"
+		[ -n "$temp" ] && last_temp="$temp"
+	fi
+	sleep "$INTERVAL"
+done

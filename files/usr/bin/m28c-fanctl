@@ -1,0 +1,155 @@
+#!/bin/sh
+# Status / manual override helper for the LuCI M28C fan control page.
+# Usage: m28c-fanctl status | set_manual <0-255> | set_auto
+# Outputs JSON on stdout; non-zero exit on invalid request.
+
+MANUAL_FILE="/tmp/m28c-fan-manual"
+DEFAULT_CURVE="45:0 50:90 58:140 68:200 78:255"
+
+find_pwm() {
+	local d name
+	for d in /sys/class/hwmon/hwmon*; do
+		[ -w "$d/pwm1" ] || continue
+		name="$(cat "$d/name" 2>/dev/null)"
+		case "$name" in
+			pwmfan|pwm_fan) echo "$d/pwm1"; return 0 ;;
+		esac
+	done
+	for d in /sys/class/hwmon/hwmon*; do
+		if [ -w "$d/pwm1" ]; then echo "$d/pwm1"; return 0; fi
+	done
+	return 1
+}
+
+read_temp() {
+	local z f t max=0
+	for z in /sys/class/thermal/thermal_zone*; do
+		t="$(cat "$z/temp" 2>/dev/null)" || continue
+		case "$t" in ''|*[!0-9-]*) continue ;; esac
+		t=$((t / 1000))
+		[ "$t" -gt "$max" ] && max=$t
+	done
+	[ "$max" -gt 0 ] && { echo "$max"; return 0; }
+	for d in /sys/class/hwmon/hwmon*; do
+		for f in "$d"/temp*_input; do
+			[ -r "$f" ] || continue
+			t="$(cat "$f" 2>/dev/null)" || continue
+			case "$t" in ''|*[!0-9-]*) continue ;; esac
+			t=$((t / 1000))
+			[ "$t" -gt "$max" ] && max=$t
+		done
+	done
+	[ "$max" -gt 0 ] && { echo "$max"; return 0; }
+	echo 0
+}
+
+read_policy() {
+	local cdz cdz_real tz cdev p
+	for cdz in /sys/class/thermal/cooling_device*; do
+		[ "$(cat "$cdz/type" 2>/dev/null)" = "pwm-fan" ] || continue
+		cdz_real="$(readlink -f "$cdz" 2>/dev/null)" || continue
+		for tz in /sys/class/thermal/thermal_zone*; do
+			[ -r "$tz/policy" ] || continue
+			for cdev in "$tz"/cdev*; do
+				[ -L "$cdev" ] || continue
+				[ "$(readlink -f "$cdev" 2>/dev/null)" = "$cdz_real" ] || continue
+				p="$(cat "$tz/policy" 2>/dev/null)" || continue
+				echo "$p"
+				return 0
+			done
+		done
+	done
+	for tz in /sys/class/thermal/thermal_zone*; do
+		[ -r "$tz/policy" ] || continue
+		p="$(cat "$tz/policy" 2>/dev/null)" || continue
+		echo "$p"
+		return 0
+	done
+	echo unknown
+}
+
+# Validate the five-point curve; prints the curve string when valid, else the default.
+valid_curve() {
+	local c="$1" pt i=0 prev_t="" prev_p="" t p
+	set -- $c
+	[ $# -eq 5 ] || return 1
+	for pt in "$@"; do
+		t="${pt%%:*}"
+		p="${pt#*:}"
+		[ "$t" != "$pt" ] || return 1
+		case "$t" in ''|*[!0-9]*) return 1 ;; esac
+		case "$p" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$p" -le 255 ] || return 1
+		[ -z "$prev_t" ] || { [ "$t" -gt "$prev_t" ] && [ "$p" -ge "$prev_p" ]; } || return 1
+		prev_t="$t"; prev_p="$p"
+	done
+	echo "$c"
+	return 0
+}
+
+# Stage index 1..5 for a temperature against the curve points.
+curve_stage() {
+	local t="$1" c="$2" i=0 pt
+	set -- $c
+	for pt in "$@"; do
+		i=$((i + 1))
+		[ "$t" -lt "${pt%%:*}" ] && { echo "$i"; return 0; }
+	done
+	echo 5
+}
+
+case "${1:-}" in
+	status)
+		pwm_path="$(uci -q get m28c-fan.general.pwm_path)"
+		[ -z "$pwm_path" ] && pwm_path="$(find_pwm)" || true
+		pwm="null"
+		if [ -n "$pwm_path" ] && [ -r "$pwm_path" ]; then
+			p="$(cat "$pwm_path" 2>/dev/null)"
+			case "$p" in ''|*[!0-9]*) ;; *) pwm="$p" ;; esac
+		fi
+		[ -n "$pwm_path" ] || pwm_path=""
+		temp="$(read_temp)"
+		policy="$(read_policy)"
+		enabled="$(uci -q get m28c-fan.general.enabled)"
+		[ "$enabled" = "0" ] || enabled="1"
+		if pidof m28c-fancontrol >/dev/null 2>&1; then
+			running="true"
+		else
+			running="false"
+		fi
+		manual="null"
+		if [ -r "$MANUAL_FILE" ]; then
+			m="$(cat "$MANUAL_FILE" 2>/dev/null)"
+			case "$m" in ''|*[!0-9]*) ;; *) [ "$m" -le 255 ] && manual="$m" ;; esac
+		fi
+		curve="$(uci -q get m28c-fan.general.curve)"
+		curve="$(valid_curve "$curve" 2>/dev/null)" || curve="$DEFAULT_CURVE"
+		stage="$(curve_stage "$temp" "$curve")"
+		printf '{"temp":%s,"pwm":%s,"pwm_path":"%s","policy":"%s","enabled":"%s","running":%s,"manual":%s,"curve":"%s","stage":%s}\n' \
+			"$temp" "$pwm" "$pwm_path" "$policy" "$enabled" "$running" "$manual" "$curve" "$stage"
+		;;
+	set_manual)
+		v="${2:-}"
+		case "$v" in ''|*[!0-9]*) echo '{"ok":false,"error":"invalid pwm value"}'; exit 1 ;; esac
+		[ "$v" -le 255 ] || { echo '{"ok":false,"error":"pwm out of range 0-255"}'; exit 1; }
+		if ! pidof m28c-fancontrol >/dev/null 2>&1; then
+			echo '{"ok":false,"error":"fan service is not running; enable scripted control first"}'
+			exit 1
+		fi
+		echo "$v" > "$MANUAL_FILE"
+		pwm_path="$(uci -q get m28c-fan.general.pwm_path)"
+		[ -n "$pwm_path" ] || pwm_path="$(find_pwm)" || true
+		if [ -n "$pwm_path" ] && [ -w "$pwm_path" ]; then
+			echo "$v" > "$pwm_path" 2>/dev/null || true
+		fi
+		echo '{"ok":true,"manual":'"$v"'}'
+		;;
+	set_auto)
+		rm -f "$MANUAL_FILE"
+		echo '{"ok":true,"manual":null}'
+		;;
+	*)
+		echo '{"ok":false,"error":"unknown command"}' >&2
+		exit 1
+		;;
+esac

@@ -1,11 +1,11 @@
 # Local build trees and firmware images
 immortalwrt/
-bin/
-build_dir/
-dl/
-staging_dir/
-tmp/
-logs/
+/bin/
+/build_dir/
+/dl/
+/staging_dir/
+/tmp/
+/logs/
 *.img
 *.img.gz
 *.bin

@@ -1,0 +1,24 @@
+# M28C PWM fan temperature control (UCI)
+#
+# The kernel DTS already provides a pwm-fan (/sys/class/hwmon/.../pwm1) bound
+# to soc_thermal with active trips at 45/55/65/75C (cooling-levels 0/100/150/200/255).
+# Set enabled='0' to use the kernel's built-in fan curve as-is.
+# When enabled='1', this daemon switches soc_thermal's governor to user_space
+# and drives pwm1 with the finer thresholds below (CPU temperature only).
+#
+# Tune thresholds with: uci set m28c-fan.general.start_temp='50'; uci commit m28c-fan
+# Then restart: /etc/init.d/m28c-fancontrol restart
+# Temperature is in Celsius; pwm1 range is 0-255.
+
+config fan 'general'
+	option enabled '1'
+	option interval '10'
+	# Leave empty to auto-detect the Linux hwmon pwm-fan node.
+	option pwm_path ''
+	# Fan turns on at start_temp, reaches max_pwm at full_temp,
+	# and turns off once temperature drops to stop_temp.
+	option stop_temp '45'
+	option start_temp '55'
+	option full_temp '80'
+	option min_pwm '80'
+	option max_pwm '255'

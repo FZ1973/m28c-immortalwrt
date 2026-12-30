@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+# procd service for M28C PWM fan temperature control.
+
+START=95
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	if [ "$(uci -q get m28c-fan.general.enabled)" = "0" ]; then
+		rm -f /tmp/m28c-fan-manual
+		return 0
+	fi
+
+	procd_open_instance
+	procd_set_param command /usr/bin/m28c-fancontrol
+	procd_set_param respawn
+	procd_close_instance
+}
+
+stop_service() {
+	# Clear manual override on stop/restart/disable so re-enabling starts in auto mode.
+	rm -f /tmp/m28c-fan-manual
+}

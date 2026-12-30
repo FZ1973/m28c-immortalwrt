@@ -1,0 +1,17 @@
+# Local build trees and firmware images
+immortalwrt/
+bin/
+build_dir/
+dl/
+staging_dir/
+tmp/
+logs/
+*.img
+*.img.gz
+*.bin
+*.wsl
+*.vhdx
+
+# Local secrets / credentials
+*.key
+.env

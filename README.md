@@ -1,0 +1,55 @@
+# Widora MangoPi M28C 固件与风扇控制（ImmortalWrt 25.12）
+
+面向 Widora / MangoPi M28C V1.61（RK3528，1GB RAM）+ Quectel RM500Q-GL 的自定义 ImmortalWrt 固件构建存档，包含网页风扇调速控制与常用运维组件。
+
+## 主要特性
+
+- **ImmortalWrt `openwrt-25.12`**（rockchip/armv8），集成 `FUjr/QModem` 与 QModem Next / SMSD 实现 5G 模块拨号与短信管理
+- **LuCI 网页风扇控制**（`luci-app-m28c-fan`）：服务 → M28C Fan Control，支持实时温度与占空比显示、手动 PWM 设定、自动温控曲线
+- **温控守护进程**：`m28c-fancontrol` + `m28c-fanctl`，启用内核 `CONFIG_THERMAL_GOV_USER_SPACE` 接管 `pwm1`，带迟滞状态机与 `/tmp/m28c-fan-manual` 手动覆盖
+- **4 线 PWM 支持**：构建脚本自动将 M28C DTS 中 `pwm3` 周期由 `1000000 ns`（1 kHz）改为 `40000 ns`（25 kHz）
+- 其它预装组件：Tailscale、ttyd 网页终端、watchcat、collectd 统计与 LuCI 统计视图、IPv6 热插拔、USB 唤醒
+
+## 目录结构
+
+```text
+build-local.sh            # 一键 prepare / build 构建脚本
+.config                   # ImmortalWrt 内核与软件包配置
+feeds.conf.append         # QModem feed 追加行
+files/                    # 覆盖到固件根文件系统 etc/ 与 usr/ 的自定义文件
+luci-app-m28c-fan/        # 自建 LuCI 风扇控制应用（含 Makefile、JS 视图、ACL、菜单）
+docs/                     # 《M28C 固件与风扇控制使用维护手册》
+```
+
+## 编译方法
+
+环境要求：Ubuntu 22.04/24.04 或 WSL2 Ubuntu（源码必须放在 ext4 文件系统，不要放 NTFS/Windows 挂载目录）。
+
+```bash
+sudo apt update && sudo apt install -y build-essential clang flex bison \
+  g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev \
+  libssl-dev python3 python3-setuptools python3-pyelftools swig \
+  rsync unzip zlib1g-dev file wget jq
+
+cp -r . /path/to/m28c-build && cd /path/to/m28c-build
+./build-local.sh prepare   # 拉取源码与 feeds、应用配置与 DTS 补丁、下载依赖
+./build-local.sh build     # 编译固件
+```
+
+产物：`immortalwrt-rockchip-armv8-widora_mangopi-m28c-squashfs-sysupgrade.img.gz`
+
+## 安全与脱敏说明
+
+本仓库为公开存档，**不含任何真实凭据**：
+
+- `files/etc/board.d/99-m28c` 中的 Wi-Fi 密码已替换为占位符 `CHANGE-ME-WIFI-PASSWORD`，实际编译前请改为自己的密码（至少 8 位）。
+- 设备 root 密码、APN、SIM 卡信息等请按需在编译后或首次启动时自行设置，不要提交到仓库。
+- 完整使用与维护说明见 `docs/M28C固件与风扇控制使用维护手册.docx`。
+
+## 固件镜像
+
+编译好的 squashfs-sysupgrade 镜像放在本仓库 **Releases** 中，可直接通过 LuCI「系统 → 备份/升级」在线升级，或按手册整卡烧录 TF 卡。
+
+## 许可与来源
+
+基于 [ImmortalWrt](https://github.com/immortalwrt/immortalwrt) 与 [QModem](https://github.com/FUjr/QModem) 构建；自定义脚本与 LuCI 应用按 MIT 许可使用。

@@ -1,0 +1,1 @@
+{"luci-app-m28c-fan": {"description": "Grant access to M28C fan control", "read": {"cgi-io": ["exec"], "file": {"/usr/bin/m28c-fanctl": ["exec"]}, "uci": ["m28c-fan"]}, "write": {"uci": ["m28c-fan"]}}}

@@ -1,0 +1,18 @@
+#!/bin/sh
+# OpenWrt native board.d hook for Widora MangoPi M28C (V1.61 / 1GB).
+# Executed by /bin/board_detect on first boot to populate /etc/board.json
+# before /bin/config_generate and /sbin/wifi config run.
+# board_detect only runs when /etc/board.json does not exist, so user
+# customizations are never overwritten across upgrades.
+
+. /lib/functions/uci-defaults.sh
+
+board_config_update
+
+ucidef_set_hostname "M28C"
+ucidef_set_timezone "CST-8"
+ucidef_set_country "CN"
+# 公开仓库中已脱敏；编译使用前请替换为你自己的 Wi-Fi 密码（至少 8 位）
+ucidef_set_wireless "all" "WI-FI" "psk2+ccmp" 'CHANGE-ME-WIFI-PASSWORD'
+
+board_config_flush

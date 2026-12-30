@@ -1,0 +1,54 @@
+#!/bin/sh
+# First-boot initialization for MangoPi M28C V1.61 + QModem.
+# Idempotent: Wi-Fi/hostname defaults belong in /etc/board.d/99-m28c.
+
+# 1. Remove custom build-time feeds without remote apk indexes so `apk update`
+#    on the router does not return 404.
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i '/qmodem/d' /etc/apk/repositories.d/distfeeds.list
+fi
+
+# 2. One-time defaults (skipped when upgrading with preserved config).
+if [ "$(uci -q get system.@system[0]._m28c_init)" != "1" ]; then
+	# ImmortalWrt 25.12/netifd expects CIDR addresses in an ipaddr list.
+	uci -q delete network.lan.ipaddr
+	uci -q add_list network.lan.ipaddr='192.168.1.1/24'
+
+	uci -q set luci.main.lang='zh_cn'
+
+	# M28C has one USB 3.0 M.2 modem slot and no PCIe modem slot.
+	# Keep USB scan on, disable PCIe scan to avoid AT-port contention.
+	if uci -q get qmodem.main >/dev/null 2>&1; then
+		uci -q set qmodem.main.enable_usb_scan='1'
+		uci -q set qmodem.main.enable_pcie_scan='0'
+		uci -q set qmodem.main.try_preset_pcie='0'
+	fi
+
+	# RK3528 has no hardware flow offloading; software offloading / FullCone
+	# can bypass policy routing and break tunnels. Keep them off.
+	uci -q set firewall.@defaults[0].flow_offloading='0'
+	uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+	uci -q set firewall.@defaults[0].fullcone='0'
+
+	# Watchcat: reboot if cellular WAN cannot reach public DNS for 15 minutes.
+	# Tune or disable in LuCI > System > Watchcat.
+	uci -q delete watchcat.m28c_wan
+	uci -q set watchcat.m28c_wan='watchcat'
+	uci -q set watchcat.m28c_wan.mode='ping_reboot'
+	uci -q set watchcat.m28c_wan.period='15m'
+	uci -q set watchcat.m28c_wan.pingperiod='1m'
+	uci -q set watchcat.m28c_wan.pinghosts='223.5.5.5 114.114.114.114'
+	uci -q set watchcat.m28c_wan.pingsize='small'
+	uci -q set watchcat.m28c_wan.forcedelay='1m'
+
+	# Keep collectd RRD history across orderly reboots/sysupgrade.
+	uci -q set luci_statistics.collectd_rrdtool.backup='1'
+
+	# Enable PWM fan temperature control (thresholds in /etc/config/m28c-fan).
+	[ -x /etc/init.d/m28c-fancontrol ] && /etc/init.d/m28c-fancontrol enable
+
+	uci -q set system.@system[0]._m28c_init='1'
+	uci commit
+fi
+
+exit 0

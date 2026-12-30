@@ -1,0 +1,3 @@
+# Keep Unix line endings for shell scripts and config files used on Linux
+* text=auto eol=lf
+*.docx binary

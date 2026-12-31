@@ -29,11 +29,13 @@ const CSS = `
 .m28cd .hd{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
 .m28cd .hd h2{font-size:20px;font-weight:700;margin:0;letter-spacing:-.3px}
 .m28cd .hd .sub{font-size:12px;color:var(--d-muted);margin-top:2px}
-.m28cd .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--d-line);padding-bottom:10px}
+.m28cd .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px;border-bottom:1px solid var(--d-line);padding:0 0 10px;background:transparent;border-radius:0;box-shadow:none;overflow:visible;white-space:normal;align-items:center}
 .m28cd .tab{border:1px solid var(--d-line);background:var(--d-soft);color:var(--d-muted);border-radius:9px;padding:7px 14px;font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit}
 .m28cd .tab.on{background:var(--d-accent);border-color:var(--d-accent);color:#fff}
 .m28cd .pill{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:11.5px;font-weight:600;background:rgba(16,185,129,.13);color:var(--d-good)}
 .m28cd .pill i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+.m28cd .refresh-wrap{display:inline-flex;align-items:center;gap:6px}
+.m28cd .refresh-lab{font-size:11px;color:var(--d-muted);font-weight:600}
 .m28cd .seg{display:inline-flex;border:1px solid var(--d-line);border-radius:8px;padding:3px;gap:2px;background:var(--d-card)}
 .m28cd .seg button{border:0;background:transparent;color:var(--d-muted);font-size:11px;padding:4px 8px;border-radius:5px;cursor:pointer;font-weight:600;font-family:inherit}
 .m28cd .seg button.on{background:var(--d-accent);color:#fff}
@@ -253,6 +255,7 @@ function buildCurveSvg(pts, fan, dragIdx) {
 }
 
 let pollRunning = false;
+let refreshInterval = 5;
 let txHistory = [];
 
 return view.extend({
@@ -266,6 +269,9 @@ return view.extend({
 			'<div class="sub">Widora MangoPi M28C V1.61 · Quectel RM500Q-GL · 实时状态</div></div>' +
 			'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
 			'<span class="pill" id="m28cd-link"><i></i><span>连接中</span></span>' +
+			'<span class="refresh-wrap"><span class="refresh-lab">刷新</span>' +
+			'<div class="seg" id="m28cd-interval"><button data-i="2">2s</button><button data-i="5">5s</button>' +
+			'<button data-i="10">10s</button><button data-i="30">30s</button><button data-i="60">60s</button></div></span>' +
 			'<div class="seg" id="m28cd-theme"><button data-t="auto" class="on">自动</button>' +
 			'<button data-t="light">浅色</button><button data-t="dark">深色</button></div></div></div>' +
 
@@ -427,6 +433,31 @@ return view.extend({
 			b.addEventListener('click', function() { applyTheme(b.dataset.t); });
 		});
 		applyTheme(savedTheme);
+
+		// refresh interval control (2s - 60s, persisted in localStorage)
+		const intervalSeg = root.querySelector('#m28cd-interval');
+		const savedInterval = parseInt(localStorage.getItem('m28cd-interval') || '5', 10);
+		refreshInterval = ([2, 5, 10, 30, 60].indexOf(savedInterval) >= 0) ? savedInterval : 5;
+		function applyInterval(sec, rearm) {
+			refreshInterval = sec;
+			try { localStorage.setItem('m28cd-interval', String(sec)); } catch (e) {}
+			intervalSeg.querySelectorAll('button').forEach(function(b) {
+				b.classList.toggle('on', parseInt(b.dataset.i, 10) === sec);
+			});
+			if (rearm) {
+				try { poll.remove(refresh); } catch (e) {}
+				poll.add(refresh, sec);
+				pollRunning = true;
+			}
+		}
+		intervalSeg.querySelectorAll('button').forEach(function(b) {
+			b.addEventListener('click', function() {
+				const sec = parseInt(b.dataset.i, 10);
+				if (!isFinite(sec) || sec === refreshInterval) return;
+				applyInterval(sec, true);
+			});
+		});
+		applyInterval(refreshInterval, false);
 
 		// fan controls (two mirrored cards)
 		let fanManual = false;
@@ -921,7 +952,7 @@ return view.extend({
 
 		refresh();
 		if (!pollRunning) {
-			poll.add(refresh, 5);
+			poll.add(refresh, refreshInterval);
 			pollRunning = true;
 		}
 		return root;

@@ -1,0 +1,101 @@
+#!/bin/sh
+# m28c-netinfo - public WAN info (cached) + LAN/DHCP/Wi-Fi summary for M28C dashboard
+# Output: JSON on stdout. Public info is cached 10 minutes in /tmp to avoid
+# hitting the external API on every dashboard poll.
+
+CACHE=/tmp/m28c-netinfo.cache
+TSF=/tmp/m28c-netinfo.ts
+TTL=600
+
+jesc() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n'
+}
+
+# ---------- public info (ipinfo.io, cached) ----------
+now=$(date +%s 2>/dev/null || echo 0)
+fetch=1
+if [ -f "$CACHE" ] && [ -f "$TSF" ]; then
+	ts=$(cat "$TSF" 2>/dev/null)
+	case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+	age=$((now - ts))
+	[ "$age" -ge 0 ] && [ "$age" -lt "$TTL" ] && fetch=0
+fi
+if [ "$fetch" = "1" ]; then
+	tmpf="/tmp/m28c-netinfo.pub.$$"
+	if wget -T 6 -q -O "$tmpf" "https://ipinfo.io/json" 2>/dev/null && [ -s "$tmpf" ]; then
+		mv "$tmpf" "$CACHE"
+	else
+		rm -f "$tmpf"
+		# keep previous good data if present, otherwise store empty marker
+		[ -f "$CACHE" ] || printf '{}' > "$CACHE"
+	fi
+	printf '%s' "$now" > "$TSF" 2>/dev/null
+fi
+
+pub_ip=""; pub_org=""; pub_city=""; pub_region=""; pub_country=""
+if [ -s "$CACHE" ]; then
+	pub_ip=$(jsonfilter -i "$CACHE" -e '@.ip' 2>/dev/null)
+	pub_org=$(jsonfilter -i "$CACHE" -e '@.org' 2>/dev/null)
+	pub_city=$(jsonfilter -i "$CACHE" -e '@.city' 2>/dev/null)
+	pub_region=$(jsonfilter -i "$CACHE" -e '@.region' 2>/dev/null)
+	pub_country=$(jsonfilter -i "$CACHE" -e '@.country' 2>/dev/null)
+fi
+
+# ---------- LAN ----------
+lan_cidr=$(uci -q get network.lan.ipaddr 2>/dev/null)
+lan_ip=${lan_cidr%%/*}
+lan_pfx=${lan_cidr##*/}
+[ "$lan_pfx" = "$lan_cidr" ] && lan_pfx=24
+[ -n "$lan_ip" ] || lan_ip="192.168.1.1"
+
+hostname=$(uci -q get system.@system[0].hostname 2>/dev/null)
+
+# DHCP pool + leases
+dhcp_state=""
+dhcp_start=""; dhcp_end=""
+if [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" = "1" ]; then
+	dhcp_state="off"
+else
+	ds=$(uci -q get dhcp.lan.start 2>/dev/null); [ -n "$ds" ] || ds=100
+	dl=$(uci -q get dhcp.lan.limit 2>/dev/null); [ -n "$dl" ] || dl=150
+	base3=${lan_ip%.*}
+	s=$ds; e=$((ds + dl - 1))
+	[ "$e" -gt 254 ] && e=254
+	if [ "$s" -ge 1 ] && [ "$s" -le 254 ] && [ "$e" -ge "$s" ]; then
+		dhcp_start="${base3}.${s}"
+		dhcp_end="${base3}.${e}"
+	else
+		dhcp_state="off"
+	fi
+fi
+
+leases=0
+if [ -f /tmp/dhcp.leases ]; then
+	leases=$(awk '$3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {n++} END {print n+0}' /tmp/dhcp.leases 2>/dev/null)
+fi
+
+# Wi-Fi (AP iface + first radio)
+ssid=""
+ssid=$(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.[^.]*\.ssid='\(.*\)'$/\1/p" | head -n 1)
+radio=$(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.]*\)\.ssid='.*'$/\1/p" | head -n 1)
+wifi_on=1
+iface_dev=$(uci -q get "wireless.${radio}.device" 2>/dev/null)
+[ -n "$iface_dev" ] || iface_dev=radio0
+channel=$(uci -q get "wireless.${iface_dev}.channel" 2>/dev/null)
+band=$(uci -q get "wireless.${iface_dev}.band" 2>/dev/null)
+htmode=$(uci -q get "wireless.${iface_dev}.htmode" 2>/dev/null)
+if [ "$(uci -q get "wireless.${iface_dev}.disabled" 2>/dev/null)" = "1" ] || \
+   [ "$(uci -q get "wireless.${radio}.disabled" 2>/dev/null)" = "1" ]; then
+	wifi_on=0
+fi
+[ -n "$band" ] || band=""
+[ -n "$channel" ] || channel=""
+[ -n "$htmode" ] || htmode=""
+
+printf '{"public":{"ip":"%s","org":"%s","city":"%s","region":"%s","country":"%s"},"lan":{"ip":"%s","prefix":%s,"hostname":"%s","dhcp_start":"%s","dhcp_end":"%s","dhcp_off":%s,"leases":%s,"ssid":"%s","wifi_on":%s,"band":"%s","channel":"%s","htmode":"%s"},"ts":%s}\n' \
+	"$(jesc "$pub_ip")" "$(jesc "$pub_org")" "$(jesc "$pub_city")" "$(jesc "$pub_region")" "$(jesc "$pub_country")" \
+	"$(jesc "$lan_ip")" "${lan_pfx:-24}" \
+	"$(jesc "$hostname")" "$(jesc "$dhcp_start")" "$(jesc "$dhcp_end")" \
+	"$([ "$dhcp_state" = "off" ] && echo 1 || echo 0)" "${leases:-0}" \
+	"$(jesc "$ssid")" "${wifi_on:-1}" "$(jesc "$band")" "$(jesc "$channel")" "$(jesc "$htmode")" \
+	"$(cat "$TSF" 2>/dev/null || echo "${now:-0}")"

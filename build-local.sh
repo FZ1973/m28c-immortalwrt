@@ -80,6 +80,7 @@ prepare() {
             files/usr/bin/m28c-apn \
             files/usr/bin/m28c-fancontrol \
             files/usr/bin/m28c-fanctl \
+            files/usr/bin/m28c-netinfo \
             files/lib/preinit/79_expand_storage
 
   make defconfig

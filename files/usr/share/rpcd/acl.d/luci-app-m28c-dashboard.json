@@ -12,7 +12,8 @@
 			},
 			"cgi-io": [ "exec" ],
 			"file": {
-				"/usr/bin/m28c-fanctl": [ "exec" ]
+				"/usr/bin/m28c-fanctl": [ "exec" ],
+				"/usr/bin/m28c-netinfo": [ "exec" ]
 			},
 			"uci": [ "qmodem", "m28c-fan", "luci", "network", "wireless" ]
 		},

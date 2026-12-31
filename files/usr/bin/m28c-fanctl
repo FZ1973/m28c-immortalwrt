@@ -1,6 +1,6 @@
 #!/bin/sh
 # Status / manual override helper for the LuCI M28C fan control page.
-# Usage: m28c-fanctl status | set_manual <0-255> | set_auto
+# Usage: m28c-fanctl status | set_manual <0-255> | set_auto | set_curve 't:p t:p t:p t:p t:p'
 # Outputs JSON on stdout; non-zero exit on invalid request.
 
 MANUAL_FILE="/tmp/m28c-fan-manual"
@@ -127,6 +127,20 @@ case "${1:-}" in
 		stage="$(curve_stage "$temp" "$curve")"
 		printf '{"temp":%s,"pwm":%s,"pwm_path":"%s","policy":"%s","enabled":"%s","running":%s,"manual":%s,"curve":"%s","stage":%s}\n' \
 			"$temp" "$pwm" "$pwm_path" "$policy" "$enabled" "$running" "$manual" "$curve" "$stage"
+		;;
+	set_curve)
+		c="${2:-}"
+		if ! valid_curve "$c" >/dev/null; then
+			echo '{"ok":false,"error":"invalid curve: need 5 ascending temp:pwm pairs, pwm 0-255 non-decreasing"}'
+			exit 1
+		fi
+		uci -q set m28c-fan.general.curve="$c" || { echo '{"ok":false,"error":"uci set failed"}'; exit 1; }
+		uci -q commit m28c-fan || { echo '{"ok":false,"error":"uci commit failed"}'; exit 1; }
+		if [ "$(uci -q get m28c-fan.general.enabled)" != "0" ]; then
+			rm -f "$MANUAL_FILE"
+			/etc/init.d/m28c-fancontrol restart >/dev/null 2>&1 || true
+		fi
+		printf '{"ok":true,"curve":"%s"}\n' "$c"
 		;;
 	set_manual)
 		v="${2:-}"

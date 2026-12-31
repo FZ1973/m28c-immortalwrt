@@ -1,0 +1,15 @@
+#!/bin/sh
+# Grow the rootfs_data partition to the end of the SD card before fstools
+# (mount_root) creates/mounts the f2fs overlay.  This lets one 640 MB image
+# use the full capacity of a 16 GB, 32 GB or 64 GB card: on first boot the
+# fresh f2fs overlay is formatted at the enlarged partition size.
+#
+# Non-fatal by design: if the helper fails (or the card is already expanded)
+# boot continues with the original 512 MB rootfs partition.
+
+m28c_expand_storage() {
+	[ -x /usr/sbin/m28c-expand ] || return 0
+	/usr/sbin/m28c-expand || true
+}
+
+boot_hook_add preinit_main m28c_expand_storage

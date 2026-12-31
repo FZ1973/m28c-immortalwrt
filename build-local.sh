@@ -64,6 +64,10 @@ prepare() {
 
   patch_dts
 
+  # Local package: m28c-expand (grows rootfs partition to fill the SD card)
+  rm -rf "$SRC/package/m28c-expand"
+  cp -a "$HERE/package/m28c-expand" "$SRC/package/"
+
   cp "$HERE/.config" .config
   rm -rf files
   cp -a "$HERE/files" files
@@ -75,7 +79,8 @@ prepare() {
             files/etc/hotplug.d/iface/99-m28c-ipv6 \
             files/usr/bin/m28c-apn \
             files/usr/bin/m28c-fancontrol \
-            files/usr/bin/m28c-fanctl
+            files/usr/bin/m28c-fanctl \
+            files/lib/preinit/79_expand_storage
 
   make defconfig
   make download -j8

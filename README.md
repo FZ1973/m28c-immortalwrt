@@ -12,6 +12,7 @@
 - **温控守护进程**：`m28c-fancontrol` + `m28c-fanctl`，启用内核 `CONFIG_THERMAL_GOV_USER_SPACE` 接管 `pwm1`，带迟滞状态机与 `/tmp/m28c-fan-manual` 手动覆盖
 - **4 线 PWM 支持**：构建脚本自动将 M28C DTS 中 `pwm3` 周期由 `1000000 ns`（1 kHz）改为 `40000 ns`（25 kHz）
 - **Docker 容器运行时**：预装 `dockerd` 29.6 + `docker` CLI + `docker-compose` + `containerd`/`runc` + LuCI `luci-app-dockerman` 管理页面（菜单：Docker），默认数据目录 `/opt/docker/`；内核已补齐 `veth`、`br_netfilter`、`iptables-nft`、cgroup（device/freezer/net_cls/net_prio）与 overlayfs 支持
+- **SD 卡自动扩容（16G / 32G / 64G 通用）**：单一 640 MB 镜像即可适配任意容量 TF 卡。启动最早期的 preinit 钩子（`/lib/preinit/79_expand_storage` → `/usr/sbin/m28c-expand`）会在挂载 f2fs overlay 之前把 rootfs 分区（p2）扩到卡尾（保留 1 MiB），首次启动即按整卡容量格式化 overlay：64G 卡约 **59.3 GB** 可用，16G 卡约 **14.x GB** 可用
 - 其它预装组件：Tailscale、ttyd 网页终端、watchcat、collectd 统计与 LuCI 统计视图、IPv6 热插拔、USB 唤醒
 
 ## 目录结构
@@ -20,8 +21,9 @@
 build-local.sh            # 一键 prepare / build 构建脚本
 .config                   # ImmortalWrt 内核与软件包配置
 feeds.conf.append         # QModem feed 追加行
-files/                    # 覆盖到固件根文件系统 etc/、usr/、www/ 的自定义文件（含仪表盘视图与首页）
+files/                    # 覆盖到固件根文件系统 etc/、usr/、www/ 的自定义文件（含仪表盘视图、首页、preinit 扩容钩子）
 luci-app-m28c-fan/        # 自建 LuCI 风扇控制应用（含 Makefile、JS 视图、ACL、菜单）
+package/m28c-expand/      # 本地软件包：SD 卡自动扩容工具 m28c-expand（C 源码 + Makefile）
 docs/                     # 《M28C 固件与风扇控制使用维护手册》
 ```
 
@@ -57,9 +59,19 @@ cp -r . /path/to/m28c-build && cd /path/to/m28c-build
 ## Docker 说明
 
 - 首次启动会自动启用 `dockerd`（`/etc/init.d/dockerd`），并在网络/防火墙中创建 `docker0` 与 `docker` 区域；可在 LuCI 的 **Docker** 菜单管理容器、镜像、网络与 compose。
-- 默认数据目录为 `/opt/docker/`（UCI `dockerd.globals.data_root`）。M28C 的 rootfs 分区为 512MB，安装大镜像前请留意剩余空间，必要时通过 `uci set dockerd.globals.data_root='/path'` 改到外接存储。
+- 默认数据目录为 `/opt/docker/`（UCI `dockerd.globals.data_root`），位于已自动扩容的 overlay 上（64G 卡约 59 GB 可用），可直接拉取大型镜像。
 - 若 `docker pull` 拉取缓慢，可在 `/etc/config/dockerd` 的 `globals` 段配置 `list registry_mirrors`，或使用 `docker pull <镜像源>/<镜像>`。
 - 本固件使用 `firewall4`（nftables）与 `iptables-nft`，Docker 基本网络可用；如遇复杂规则兼容问题，可按 `/etc/config/dockerd` 内注释切换 fw3/iptables-legacy。
+
+## SD 卡自动扩容说明
+
+- 镜像本身仍是固定的 640 MB 布局（p1 64 MB boot + p2 512 MB rootfs），因此 **16G、32G、64G 等任意 ≥1GB 的 TF 卡都能直接烧录同一镜像**。
+- 每次启动的 preinit 阶段会检查 rootfs 分区 p2 之后是否还有未用空间：若有，则改写 MBR 中 p2 的大小字段并通过 `BLKPG_RESIZE_PARTITION` 通知内核，随后 fstools 创建 loop 设备时即按整卡剩余容量工作。
+  - 首次启动（新烧录 / sysupgrade 全量写盘后）：f2fs overlay 直接按扩容后的分区格式化，`df -h /` 显示整卡可用空间（实测 64G 卡为 59.3G，可用 58.6G）。
+  - 已扩容的卡再次启动：检测到没有新增空间，直接跳过（`dmesg | grep m28c-expand` 可看到扩容日志）。
+- 扩容失败不会阻塞启动：镜像布局与 squashfs 根文件系统保持不变，最多退回到原 512 MB 分区。
+- 查看状态：`dmesg | grep m28c-expand`；预演计算（不写盘）：`/usr/sbin/m28c-expand --dry-run`。
+- sysupgrade 升级时由于分区表已变化，会提示 `Partition layout has changed. Full image will be written.` 并整盘写入镜像（配置仍通过 p1 备份自动保留），重启后再次自动扩容。
 
 ## 许可与来源
 

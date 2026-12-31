@@ -1,4 +1,5 @@
 'use strict';
+'require view';
 'require rpc';
 'require fs';
 'require uci';

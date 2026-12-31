@@ -11,6 +11,7 @@
 - **五段温控曲线**：`/etc/config/m28c-fan` 的 `option curve '45:0 50:90 58:140 68:200 78:255'`（温度℃:PWM，5 个点），温度升高线性提速、降温 2℃ 回差防抖；低于 45℃ 停转，78℃ 起全速
 - **温控守护进程**：`m28c-fancontrol` + `m28c-fanctl`，启用内核 `CONFIG_THERMAL_GOV_USER_SPACE` 接管 `pwm1`，带迟滞状态机与 `/tmp/m28c-fan-manual` 手动覆盖
 - **4 线 PWM 支持**：构建脚本自动将 M28C DTS 中 `pwm3` 周期由 `1000000 ns`（1 kHz）改为 `40000 ns`（25 kHz）
+- **Docker 容器运行时**：预装 `dockerd` 29.6 + `docker` CLI + `docker-compose` + `containerd`/`runc` + LuCI `luci-app-dockerman` 管理页面（菜单：Docker），默认数据目录 `/opt/docker/`；内核已补齐 `veth`、`br_netfilter`、`iptables-nft`、cgroup（device/freezer/net_cls/net_prio）与 overlayfs 支持
 - 其它预装组件：Tailscale、ttyd 网页终端、watchcat、collectd 统计与 LuCI 统计视图、IPv6 热插拔、USB 唤醒
 
 ## 目录结构
@@ -52,6 +53,13 @@ cp -r . /path/to/m28c-build && cd /path/to/m28c-build
 ## 固件镜像
 
 编译好的 squashfs-sysupgrade 镜像放在本仓库 **Releases** 中，可直接通过 LuCI「系统 → 备份/升级」在线升级，或按手册整卡烧录 TF 卡。
+
+## Docker 说明
+
+- 首次启动会自动启用 `dockerd`（`/etc/init.d/dockerd`），并在网络/防火墙中创建 `docker0` 与 `docker` 区域；可在 LuCI 的 **Docker** 菜单管理容器、镜像、网络与 compose。
+- 默认数据目录为 `/opt/docker/`（UCI `dockerd.globals.data_root`）。M28C 的 rootfs 分区为 512MB，安装大镜像前请留意剩余空间，必要时通过 `uci set dockerd.globals.data_root='/path'` 改到外接存储。
+- 若 `docker pull` 拉取缓慢，可在 `/etc/config/dockerd` 的 `globals` 段配置 `list registry_mirrors`，或使用 `docker pull <镜像源>/<镜像>`。
+- 本固件使用 `firewall4`（nftables）与 `iptables-nft`，Docker 基本网络可用；如遇复杂规则兼容问题，可按 `/etc/config/dockerd` 内注释切换 fw3/iptables-legacy。
 
 ## 许可与来源
 
